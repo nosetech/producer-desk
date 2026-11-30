@@ -10,18 +10,55 @@ import logging
 import re
 import subprocess
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 
 from orchestrator.aggregation import IssueSummary, PrCandidate
-from orchestrator.labels import STATUS_LABELS
+from orchestrator.labels import (
+    ACTIVE_STATUS_LABELS,
+    INBOX_LABEL,
+    STATUS_CLOSED,
+    STATUS_IN_PROGRESS,
+    STATUS_IN_REVIEW,
+    STATUS_LABEL_PRIORITY,
+    STATUS_LABELS,
+    STATUS_NEEDS_HUMAN_DECISION,
+    STATUS_TODO,
+)
+
+logger = logging.getLogger(__name__)
 
 ISSUE_LIST_FIELDS = "number,title,labels,comments,updatedAt,state,body,createdAt,milestone"
 
 ISSUE_DETAIL_FIELDS = "body,comments,author,url,createdAt"
 
-# 1リポジトリあたりの取得件数上限（docs/basic-design.md 2-2）。
-# クローズ済みissueも活動ログに表示するための --state all 取得と合わせ、
-# プロデューサー1名・3〜5プロジェクト同時進行というMVPの規模で十分な簡易的な上限。
-ISSUE_LIST_LIMIT = 100
+# ポーリング（監視系）での取得件数上限（docs/basic-design.md 2-2、issue #352）。
+# Openのissueは判断待ち・レビュー待ちの集計、コメント指示・クローズ検知の対象になるため
+# 漏れなく取得する（`gh`が内部でページを辿る）。上限に達した場合は黙って切り捨てず警告する。
+POLL_OPEN_ISSUE_LIMIT = 1000
+# Closedは活動ログ表示と、`status:closed`未付与のクローズ済みissueのクローズ検知に使う
+# 直近分のみ取得する（ポーリング間隔内にクローズされる件数はこれを大きく下回る）。
+POLL_CLOSED_ISSUE_LIMIT = 100
+
+# プロジェクト別issue一覧（画面）の1回あたりの取得件数（既定かつ上限、issue #352）。
+ISSUE_PAGE_LIMIT = 50
+
+# 画面の状態タブに対応する取得条件のキー（issue #352）。状態ラベル5種に加え、
+# `untagged`（Openで状態ラベル未付与）・`open`（「すべて」で完了を表示しない）・
+# `all`（「すべて」で完了も表示）。
+ISSUE_FILTER_UNTAGGED = "untagged"
+ISSUE_FILTER_OPEN = "open"
+ISSUE_FILTER_ALL = "all"
+ISSUE_FILTER_KEYS: tuple[str, ...] = (
+    STATUS_TODO,
+    STATUS_IN_PROGRESS,
+    STATUS_NEEDS_HUMAN_DECISION,
+    STATUS_IN_REVIEW,
+    ISSUE_FILTER_UNTAGGED,
+    STATUS_CLOSED,
+    ISSUE_FILTER_OPEN,
+    ISSUE_FILTER_ALL,
+)
+ISSUE_SORTS: tuple[str, ...] = ("desc", "asc")
 
 # オーケストレータ自身が投稿したコメントであることを示す不可視マーカー。
 # comment_watcher（docs/basic-design.md 2-3「共通仕様」）が自分自身の投稿
@@ -49,14 +86,7 @@ UpdateIssueMetaFn = Callable[..., None]
 GetPrStatusCheckRollupFn = Callable[[str, int], list[dict]]
 
 
-def list_issues(repo: str, *, run: RunFn = subprocess.run) -> list[IssueSummary]:
-    """対象リポジトリのissue一覧（Open・Closed双方）を取得する。
-
-    `gh issue list --state all --json number,title,labels,comments,updatedAt,state
-    --limit 100` 相当。クローズ済みissueも含めて取得することで、クローズ検知による
-    `status:closed` への遷移（close_watcher.py）・活動ログでの「完了」表示
-    （docs/basic-design.md 2-2）を可能にする。
-    """
+def _gh_issue_list(repo: str, state: str, limit: int, run: RunFn) -> list[dict]:
     result = run(
         [
             "gh",
@@ -65,33 +95,220 @@ def list_issues(repo: str, *, run: RunFn = subprocess.run) -> list[IssueSummary]
             "--repo",
             repo,
             "--state",
-            "all",
+            state,
             "--json",
             ISSUE_LIST_FIELDS,
             "--limit",
-            str(ISSUE_LIST_LIMIT),
+            str(limit),
         ],
         capture_output=True,
         text=True,
         check=True,
     )
-    raw_issues = json.loads(result.stdout)
+    return json.loads(result.stdout)
 
-    return [
-        IssueSummary(
-            repo=repo,
-            number=issue["number"],
-            title=issue["title"],
-            labels=[label["name"] for label in issue["labels"]],
-            comments=issue["comments"],
-            updated_at=issue["updatedAt"],
-            state=issue["state"],
-            body=issue.get("body") or "",
-            created_at=issue.get("createdAt") or "",
-            milestone=(issue.get("milestone") or {}).get("title"),
+
+def _to_issue_summary(repo: str, issue: dict) -> IssueSummary:
+    return IssueSummary(
+        repo=repo,
+        number=issue["number"],
+        title=issue["title"],
+        labels=[label["name"] for label in issue["labels"]],
+        comments=issue["comments"],
+        updated_at=issue["updatedAt"],
+        state=issue["state"],
+        body=issue.get("body") or "",
+        created_at=issue.get("createdAt") or "",
+        milestone=(issue.get("milestone") or {}).get("title"),
+    )
+
+
+def list_issues(repo: str, *, run: RunFn = subprocess.run) -> list[IssueSummary]:
+    """ポーリング用に、対象リポジトリのOpenのissue全件と直近のClosedのissueを取得する。
+
+    `gh issue list --state open --limit 1000` と `--state closed --limit 100` の結合
+    （issue #352）。Openは判断待ち・レビュー待ちの集計やコメント指示・クローズ検知から
+    漏れないよう全件、Closedはクローズ検知による`status:closed`への遷移
+    （close_watcher.py）・活動ログでの「完了」表示（docs/basic-design.md 2-2）に必要な
+    直近分に限る。どちらかの取得に失敗した場合は例外をそのまま伝播し、部分的な結果は
+    返さない（「issueが消えた」と誤認させないため）。
+    """
+    open_issues = _gh_issue_list(repo, "open", POLL_OPEN_ISSUE_LIMIT, run)
+    if len(open_issues) >= POLL_OPEN_ISSUE_LIMIT:
+        logger.warning(
+            "%s のOpenのissueが取得上限（%d件）に達しました。上限を超える分は監視対象外になります",
+            repo,
+            POLL_OPEN_ISSUE_LIMIT,
         )
-        for issue in raw_issues
+    closed_issues = _gh_issue_list(repo, "closed", POLL_CLOSED_ISSUE_LIMIT, run)
+    seen: set[int] = set()
+    result: list[IssueSummary] = []
+    for issue in [*open_issues, *closed_issues]:
+        # Open取得とClosed取得の間に状態が変わったissueは両方に現れうるため、先勝ちで重複を除く。
+        if issue["number"] in seen:
+            continue
+        seen.add(issue["number"])
+        result.append(_to_issue_summary(repo, issue))
+    return result
+
+
+@dataclass
+class IssuePage:
+    """プロジェクト別issue一覧の1ページ分（issue #352）。"""
+
+    issues: list[IssueSummary]
+    next_cursor: str | None
+    has_more: bool
+    # 状態タブごとの全件数（`ISSUE_FILTER_KEYS`の各キー）。
+    counts: dict[str, int]
+    # 初回（カーソルなし）のみ。OPENのinbox項目の候補（`is_inbox_issue`での絞り込み前）。
+    inbox: list[IssueSummary] | None = None
+
+
+ListIssuePageFn = Callable[..., IssuePage]
+
+
+def _quote_label(label: str) -> str:
+    return f'label:"{label}"'
+
+
+def issue_filter_query(repo: str, status: str) -> str:
+    """状態タブのキーを、GitHub検索（`search(type: ISSUE)`）のクエリ文字列に変換する。
+
+    `build_project_issues`の分類（状態ラベルは`STATUS_LABEL_PRIORITY`で1つに決まる、
+    クローズ済みで状態ラベル未付与は「完了」、inbox項目は一覧から除く）に合わせる。
+    検索ではラベルの優先順位を表現できないため、状態ラベルが複数共存する異常時は
+    複数のタブに現れうる。inbox項目（`inbox`ラベルかつ状態ラベル未付与）は、状態ラベル
+    を持たない条件のタブ（タグなし・完了・すべて）で`-label:inbox`により除く。
+    """
+    base = f"repo:{repo} is:issue"
+    if status == ISSUE_FILTER_UNTAGGED:
+        excluded = " ".join(f"-{_quote_label(label)}" for label in STATUS_LABEL_PRIORITY)
+        return f"{base} is:open {excluded} -{_quote_label(INBOX_LABEL)}"
+    if status == STATUS_CLOSED:
+        # `status:closed`付き、またはクローズ済みで状態ラベル未付与のissue。Openのまま
+        # `status:closed`が残る異常なissueは、検索でOR条件を表現できないため対象外とする。
+        excluded = " ".join(
+            f"-{_quote_label(label)}" for label in STATUS_LABEL_PRIORITY if label != STATUS_CLOSED
+        )
+        return f"{base} is:closed {excluded} -{_quote_label(INBOX_LABEL)}"
+    if status == ISSUE_FILTER_OPEN:
+        return f"{base} is:open -{_quote_label(STATUS_CLOSED)} -{_quote_label(INBOX_LABEL)}"
+    if status == ISSUE_FILTER_ALL:
+        return f"{base} -{_quote_label(INBOX_LABEL)}"
+    if status in ACTIVE_STATUS_LABELS:
+        return f"{base} {_quote_label(status)}"
+    raise ValueError(f"未知の状態です: {status}")
+
+
+_ISSUE_NODE_FIELDS = """
+... on Issue {
+  number title state body createdAt updatedAt
+  labels(first: 100) { nodes { name } }
+  milestone { title }
+  comments(last: 1) { totalCount nodes { body createdAt url author { login } } }
+}
+"""
+
+
+def _graphql_issue_to_summary(repo: str, node: dict) -> IssueSummary:
+    """GraphQLの`Issue`を`IssueSummary`に変換する（`gh issue list --json`の変換と同形）。
+
+    コメントは一覧で使う最新1件（CI待ち・孤立判定用）のみ取得し、件数は`totalCount`を
+    `comments_count`に入れる。
+    """
+    comments = node.get("comments") or {}
+    return IssueSummary(
+        repo=repo,
+        number=node["number"],
+        title=node["title"],
+        labels=[label["name"] for label in (node.get("labels") or {}).get("nodes") or []],
+        comments=list(comments.get("nodes") or []),
+        updated_at=node["updatedAt"],
+        state=node["state"],
+        body=node.get("body") or "",
+        created_at=node.get("createdAt") or "",
+        milestone=(node.get("milestone") or {}).get("title"),
+        comments_count=comments.get("totalCount", 0),
+    )
+
+
+def list_issue_page(
+    repo: str,
+    *,
+    status: str,
+    sort: str = "desc",
+    limit: int = ISSUE_PAGE_LIMIT,
+    cursor: str | None = None,
+    include_inbox: bool = True,
+    run: RunFn = subprocess.run,
+) -> IssuePage:
+    """状態タブ1つ分のissueを、更新日時順に最大`limit`件（上限50件）取得する（issue #352）。
+
+    GitHubのGraphQL検索（`gh api graphql`）を使い、ページングは`pageInfo.endCursor`を
+    `cursor`として渡して続きを取得する。並び順はサーバー側（検索の`sort:updated-*`）で
+    決めるため、追加取得分を末尾に足しても順序は崩れない。同じクエリ内で各タブの件数
+    （`issueCount`）も取得する。初回（`cursor`なし）は`include_inbox`ならinbox項目の候補も取得する。
+    """
+    if status not in ISSUE_FILTER_KEYS:
+        raise ValueError(f"未知の状態です: {status}")
+    if sort not in ISSUE_SORTS:
+        raise ValueError(f"未知の並び順です: {sort}")
+    limit = max(1, min(limit, ISSUE_PAGE_LIMIT))
+    sort_qualifier = f"sort:updated-{sort}"
+
+    variables: dict[str, str] = {"q": f"{issue_filter_query(repo, status)} {sort_qualifier}"}
+    fields = [
+        f"""page: search(query: $q, type: ISSUE, first: {limit}, after: $cursor) {{
+  pageInfo {{ hasNextPage endCursor }}
+  nodes {{ {_ISSUE_NODE_FIELDS} }}
+}}"""
     ]
+    count_aliases: dict[str, str] = {}
+    for i, key in enumerate(ISSUE_FILTER_KEYS):
+        alias = f"c{i}"
+        count_aliases[alias] = key
+        variables[alias] = issue_filter_query(repo, key)
+        fields.append(f"{alias}: search(query: ${alias}, type: ISSUE, first: 0) {{ issueCount }}")
+    if cursor is None and include_inbox:
+        variables["inbox"] = f"repo:{repo} is:issue is:open {_quote_label(INBOX_LABEL)}"
+        fields.append(
+            "inbox: search(query: $inbox, type: ISSUE, first: 100) "
+            f"{{ nodes {{ {_ISSUE_NODE_FIELDS} }} }}"
+        )
+    params = ", ".join(f"${name}: String!" for name in variables)
+    query = f"query({params}, $cursor: String) {{\n" + "\n".join(fields) + "\n}"
+
+    cmd = ["gh", "api", "graphql", "-f", f"query={query}"]
+    for name, value in variables.items():
+        cmd += ["-f", f"{name}={value}"]
+    if cursor is not None:
+        cmd += ["-f", f"cursor={cursor}"]
+    result = run(cmd, capture_output=True, text=True, check=True)
+    data = json.loads(result.stdout)
+    if data.get("errors"):
+        raise subprocess.CalledProcessError(
+            1, cmd, output=result.stdout, stderr=str(data["errors"])
+        )
+    data = data["data"]
+
+    page = data["page"]
+    page_info = page.get("pageInfo") or {}
+    has_more = bool(page_info.get("hasNextPage"))
+    inbox = None
+    if "inbox" in data:
+        inbox = [
+            _graphql_issue_to_summary(repo, node)
+            for node in data["inbox"].get("nodes") or []
+            if node
+        ]
+    return IssuePage(
+        issues=[_graphql_issue_to_summary(repo, node) for node in page.get("nodes") or [] if node],
+        next_cursor=page_info.get("endCursor") if has_more else None,
+        has_more=has_more,
+        counts={key: data[alias]["issueCount"] for alias, key in count_aliases.items()},
+        inbox=inbox,
+    )
 
 
 def list_open_milestones(repo: str, *, run: RunFn = subprocess.run) -> list[str]:

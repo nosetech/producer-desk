@@ -5,9 +5,17 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchIssueDetail,
+  fetchProjectIssuesPage,
   patchIssuesMeta,
   postRefreshProject,
 } from "@/lib/api";
+import {
+  ISSUE_PAGE_SIZE,
+  appendIssuePage,
+  issueTabKey,
+  reloadIssueTab,
+  type IssueTabCache,
+} from "@/lib/issueCache";
 import { replyQuoteSource } from "@/lib/comment";
 import {
   DEFAULT_FILTER,
@@ -17,8 +25,10 @@ import {
   buildMetaFilterOptions,
   filterByMeta,
   filterIssues,
+  filterStatusKey,
   formatAbsoluteTime,
   isClosed,
+  issueFooterText,
   issueStatusKey,
   issueStatusText,
   type MatchMode,
@@ -54,7 +64,12 @@ import {
 import { useIssueListShortcuts } from "@/lib/useIssueListShortcuts";
 import { projectDotColorVar, statusCountMeta } from "@/lib/status";
 import { formatRelativeTime } from "@/lib/time";
-import type { InboxItem, ProjectIssue } from "@/lib/types";
+import type {
+  InboxItem,
+  IssueCounts,
+  IssueStatusFilter,
+  ProjectIssue,
+} from "@/lib/types";
 import { findIssueJob } from "@/lib/jobs";
 import { sortInbox } from "@/lib/inbox";
 import { useApp } from "./AppContext";
@@ -158,6 +173,8 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     openNewTask,
     lookupIssues,
     storeIssues,
+    storeIssuesTab,
+    issueCacheEpoch,
     settings,
     jobs,
     retryJob,
@@ -171,9 +188,26 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   const [load, setLoad] = useState<LoadState>(
     initialCache.kind === "miss" ? "loading" : "ready",
   );
-  const [issues, setIssues] = useState<ProjectIssue[]>(
-    initialCache.kind === "miss" ? [] : initialCache.entry.issues,
+  // 状態タブごとの取得済みissue（issue #352）。キーは`issueTabKey(状態, 並び順)`。
+  const [tabs, setTabs] = useState<Record<string, IssueTabCache>>(
+    initialCache.kind === "miss" ? {} : initialCache.entry.tabs,
   );
+  // 状態タブごとの全件数（サーバーが返す値、issue #352）。
+  const [counts, setCounts] = useState<IssueCounts | null>(
+    initialCache.kind === "miss" ? null : initialCache.entry.counts,
+  );
+  // 停止の可能性があるissue（プロジェクト単位の再取得の結果から抽出）。
+  const [orphans, setOrphans] = useState<ProjectIssue[]>(
+    initialCache.kind === "miss" ? [] : initialCache.entry.orphans,
+  );
+  // 状態タブの初回取得の状態（取得中・失敗）。取得済みのタブはキーを持たない。
+  const [tabLoad, setTabLoad] = useState<Record<string, "loading" | "error">>(
+    {},
+  );
+  // 「さらに読み込む」の状態（読み込み中・失敗）。
+  const [moreState, setMoreState] = useState<
+    Record<string, "loading" | "error">
+  >({});
   // OPENなinbox項目（issue #288）。一覧と同じ再取得で更新する。
   const [inbox, setInbox] = useState<InboxItem[]>(
     initialCache.kind === "miss" ? [] : initialCache.entry.inbox,
@@ -210,6 +244,16 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   const [metaMode, setMetaMode] = useState<MatchMode>("or");
   const [metaNotice, setMetaNotice] = useState<string | null>(null);
   const [sort, setSort] = useState<"desc" | "asc">("desc");
+  // 表示中の状態タブ（「停止の可能性」はサーバーから取得しないため`null`）。
+  const activeStatus = filterStatusKey(filter, showDone);
+  const activeKey = activeStatus ? issueTabKey(activeStatus, sort) : null;
+  // 非同期処理の完了時点の最新値を参照するため、描画のたびに更新する。
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const countsRef = useRef(counts);
+  countsRef.current = counts;
+  const activeRef = useRef({ status: activeStatus, sort });
+  activeRef.current = { status: activeStatus, sort };
   const [columns, setColumns] = useState<ColumnWidths>(DEFAULT_COLUMN_WIDTHS);
   const columnsRef = useRef(columns);
   columnsRef.current = columns;
@@ -252,30 +296,56 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     [repo, openReply, showToast],
   );
 
-  // 一覧だけでなくラベル（状態）別件数・更新時刻も最新化するため、オーケストレータの
+  // ラベル（状態）別件数・更新時刻・inbox・停止の可能性も最新化するため、オーケストレータの
   // プロジェクト単位再取得（issue #197）で当該リポジトリ分のStateStoreを更新してから
-  // `refresh()` でダッシュボード側のstateに反映する。
+  // `refresh()` でダッシュボード側のstateに反映する。一覧は表示中の状態タブだけを先頭から
+  // 取り直し（「さらに読み込む」で増やした件数までページを辿る）、他のタブのキャッシュは
+  // 破棄して次に開いたときに取り直す（issue #352）。
   const fetchIssues = useCallback(
     (mode: FetchMode) => {
       const seq = ++requestSeq.current;
       if (mode === "initial") setLoad("loading");
       if (mode === "manual") setRefreshing(true);
-      return postRefreshProject(repo)
-        .then(async (data) => {
+      const { status, sort: sortDir } = activeRef.current;
+      const key = status ? issueTabKey(status, sortDir) : null;
+      const minCount = key ? (tabsRef.current[key]?.issues.length ?? 0) : 0;
+      return Promise.all([
+        postRefreshProject(repo).then(async (data) => {
+          if (seq === requestSeq.current) await refresh();
+          return data;
+        }),
+        status
+          ? reloadIssueTab(
+              (cursor) => fetchProjectIssuesPage(repo, status, sortDir, cursor),
+              minCount,
+            )
+          : Promise.resolve(null),
+      ])
+        .then(([data, reloaded]) => {
           if (seq !== requestSeq.current) return;
-          await refresh();
-          if (seq !== requestSeq.current) return;
-          storeIssues(
-            repo,
-            data.issues,
-            data.inbox ?? [],
-            data.open_milestones ?? null,
-            data.labels ?? null,
-          );
-          setIssues(data.issues);
-          setInbox(data.inbox ?? []);
-          setOpenMilestones(data.open_milestones ?? null);
-          setRepoLabels(data.labels ?? null);
+          const nextTabs: Record<string, IssueTabCache> =
+            key && reloaded ? { [key]: reloaded.tab } : {};
+          const nextCounts = reloaded?.counts ?? countsRef.current;
+          const nextOrphans = data.issues.filter((i) => i.is_orphaned);
+          const nextInbox = data.inbox ?? [];
+          const nextMilestones = data.open_milestones ?? null;
+          const nextLabels = data.labels ?? null;
+          storeIssues(repo, {
+            tabs: nextTabs,
+            counts: nextCounts,
+            orphans: nextOrphans,
+            inbox: nextInbox,
+            openMilestones: nextMilestones,
+            repoLabels: nextLabels,
+          });
+          setTabs(nextTabs);
+          setCounts(nextCounts);
+          setOrphans(nextOrphans);
+          setInbox(nextInbox);
+          setOpenMilestones(nextMilestones);
+          setRepoLabels(nextLabels);
+          setTabLoad({});
+          setMoreState({});
           setLoad("ready");
           // 手動再取得の直後に定期更新が重ならないよう、タイマーを仕切り直す。
           if (mode === "manual") restartPoll.current();
@@ -299,6 +369,60 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     },
     [repo, refresh, showToast, storeIssues],
   );
+
+  // 状態タブを初めて開いたときに先頭の50件を取得する（issue #352）。
+  const loadTab = useCallback(
+    (status: IssueStatusFilter, sortDir: "desc" | "asc") => {
+      const key = issueTabKey(status, sortDir);
+      setTabLoad((prev) => ({ ...prev, [key]: "loading" }));
+      fetchProjectIssuesPage(repo, status, sortDir)
+        .then((page) => {
+          const tab = appendIssuePage(undefined, page);
+          storeIssuesTab(repo, key, tab, page.counts);
+          setTabs((prev) => ({ ...prev, [key]: tab }));
+          setCounts(page.counts);
+          setTabLoad((prev) => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        })
+        .catch((e) => {
+          setErrorMessage(
+            e instanceof Error ? e.message : "issueの取得に失敗しました",
+          );
+          setTabLoad((prev) => ({ ...prev, [key]: "error" }));
+        });
+    },
+    [repo, storeIssuesTab],
+  );
+
+  // 表示中の状態タブの続きを最大50件取得し、一覧の末尾に追加する（issue #352）。
+  const loadMore = () => {
+    if (!activeStatus || !activeKey) return;
+    const key = activeKey;
+    const status = activeStatus;
+    const tab = tabs[key];
+    if (!tab?.nextCursor || moreState[key] === "loading") return;
+    setMoreState((prev) => ({ ...prev, [key]: "loading" }));
+    const clear = () =>
+      setMoreState((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    fetchProjectIssuesPage(repo, status, sort, tab.nextCursor)
+      .then((page) => {
+        // 取得中に再取得でタブが差し替わっていたら、古いカーソルの結果は捨てる。
+        if (tabsRef.current[key] !== tab) return clear();
+        const next = appendIssuePage(tab, page);
+        storeIssuesTab(repo, key, next, page.counts);
+        setTabs((prev) => ({ ...prev, [key]: next }));
+        setCounts(page.counts);
+        clear();
+      })
+      .catch(() => setMoreState((prev) => ({ ...prev, [key]: "error" })));
+  };
 
   // SSRとのハイドレーション不一致を避けるため、保存済みの列幅はマウント後に反映する。
   useEffect(() => {
@@ -369,6 +493,23 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     else if (cached.kind === "stale") fetchIssues("poll");
   }, [repo, fetchIssues, lookupIssues]);
 
+  // 書き込み系操作（返信・承認・新規作成等）の後はキャッシュが破棄されるため、表示中の一覧も
+  // 取り直して実状態との乖離を防ぐ（issue #352）。
+  const epochRef = useRef(issueCacheEpoch);
+  useEffect(() => {
+    if (epochRef.current === issueCacheEpoch) return;
+    epochRef.current = issueCacheEpoch;
+    void fetchIssues("poll");
+  }, [issueCacheEpoch, fetchIssues]);
+
+  // 状態タブ・並び順を切り替えたとき、そのタブのキャッシュが無ければ取得する。キャッシュが
+  // あれば再取得しない。プロジェクト単位の取得中はそちらが表示中のタブも取得する。
+  useEffect(() => {
+    if (load !== "ready" || !activeStatus || !activeKey) return;
+    if (tabs[activeKey] || tabLoad[activeKey]) return;
+    loadTab(activeStatus, sort);
+  }, [load, activeStatus, activeKey, sort, tabs, tabLoad, loadTab]);
+
   useEffect(() => {
     let interval: ReturnType<typeof setInterval>;
     const start = () => {
@@ -383,12 +524,37 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     return () => clearInterval(interval);
   }, [fetchIssues, settings.pollIntervalMs]);
 
-  const ready = load === "ready";
-  const orphans = issues.filter((i) => i.is_orphaned);
-  const options = buildFilterOptions(issues, showDone);
-  const statusRows = filterIssues(issues, filter, showDone, sort);
+  const activeTab = activeKey ? tabs[activeKey] : undefined;
+  const tabState = activeKey ? tabLoad[activeKey] : undefined;
+  // 表示中の状態タブの取得状態。「停止の可能性」はプロジェクト単位の取得結果をそのまま使う。
+  const listLoading =
+    load === "loading" ||
+    (load === "ready" &&
+      activeKey !== null &&
+      !activeTab &&
+      tabState !== "error");
+  const listError =
+    load === "error" ||
+    (load === "ready" && activeKey !== null && tabState === "error");
+  const ready = load === "ready" && (activeKey === null || !!activeTab);
+  // 取得済みのissue（全タブ＋停止の可能性）。選択・一括変更・マイルストーン/タグの選択肢に使う。
+  const loadedIssues = (() => {
+    const byNumber = new Map<number, ProjectIssue>();
+    for (const tab of Object.values(tabs)) {
+      for (const i of tab.issues) byNumber.set(i.number, i);
+    }
+    for (const i of orphans)
+      if (!byNumber.has(i.number)) byNumber.set(i.number, i);
+    return [...byNumber.values()];
+  })();
+  const options = buildFilterOptions(counts, orphans.length, showDone);
+  // サーバーが並べ替えた順をそのまま使う（取得済み分だけ並べ替えると追加分と順序が崩れる）。
+  const statusRows =
+    activeKey === null
+      ? filterIssues(orphans, filter, showDone, sort)
+      : (activeTab?.issues ?? []);
   const metaOptions = buildMetaFilterOptions(
-    issues,
+    loadedIssues,
     statusRows,
     openMilestones,
   );
@@ -441,11 +607,11 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   // 再取得でクローズ等により一覧から消えたissueは選択から外す。
   const selectedNums = pruneSelection(
     selected,
-    issues.map((i) => i.number),
+    loadedIssues.map((i) => i.number),
   );
   const visibleNums = rows.map((i) => i.number);
   const allState = selectAllState(visibleNums, selectedNums);
-  const selectedIssues = issues.filter((i) => selectedNums.has(i.number));
+  const selectedIssues = loadedIssues.filter((i) => selectedNums.has(i.number));
   const clearSelection = () => {
     setSelected(new Set());
     setFailMap({});
@@ -608,7 +774,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     if (result.ok) setEditingNum(null);
   };
   const activeLabel = options.find((o) => o.key === filter)?.label ?? "";
-  const doneCount = issues.filter(isClosed).length;
+  const doneCount = counts?.["status:closed"] ?? 0;
   const hiddenDone =
     filter === FILTER_ALL && !showDone && doneCount > 0
       ? ` · 完了 ${doneCount} 件は非表示`
@@ -627,6 +793,113 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     const counts = statusByRepo.get(r)?.counts;
     return counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
   };
+
+  // プロジェクトにinbox以外のissueが1件も無い（全件数が0）。件数が未取得の間は判定しない。
+  const emptyProject = counts !== null && (counts.all ?? 0) === 0;
+  // 「さらに読み込む」（issue #352、デザイン feature/issue-352-load-more）。
+  const fetchedCount = statusRows.length;
+  const totalCount =
+    activeStatus !== null
+      ? Math.max(counts?.[activeStatus] ?? fetchedCount, fetchedCount)
+      : fetchedCount;
+  const hasMore = activeTab?.hasMore ?? false;
+  const more = activeKey ? moreState[activeKey] : undefined;
+  const moreLoading = more === "loading";
+  const restCount = Math.max(totalCount - fetchedCount, 0);
+  const footer = issueFooterText({
+    shown: rows.length,
+    fetched: fetchedCount,
+    total: totalCount,
+    hasMore,
+    metaSelected,
+    hiddenDone,
+  });
+  const loadMoreBlock = hasMore && (
+    <div className={styles.loadMore}>
+      <button
+        type="button"
+        className={`${styles.loadMoreBtn} ${more === "error" ? styles.loadMoreBtnFailed : ""}`}
+        onClick={loadMore}
+        disabled={moreLoading}
+        aria-busy={moreLoading}
+        aria-label={`さらに読み込む（残り ${restCount} 件、最大${ISSUE_PAGE_SIZE}件を追加）`}
+      >
+        {moreLoading ? (
+          <>
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 42 42"
+              aria-hidden="true"
+              className={styles.loadMoreSpin}
+            >
+              <circle
+                cx="21"
+                cy="21"
+                r="17"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="5"
+                opacity=".26"
+              />
+              <circle
+                cx="21"
+                cy="21"
+                r="17"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="5"
+                strokeLinecap="round"
+                strokeDasharray="34 200"
+              />
+            </svg>
+            <span>読み込み中…</span>
+          </>
+        ) : (
+          <>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              style={{ flex: "none" }}
+            >
+              <path d="M12 5v14M6 13l6 6 6-6" />
+            </svg>
+            <span>さらに読み込む</span>
+            <span className={styles.loadMoreRest}>（残り {restCount} 件）</span>
+          </>
+        )}
+      </button>
+      {more === "error" && (
+        <div role="alert" className={styles.loadMoreErr}>
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            style={{ flex: "none", marginTop: 2 }}
+          >
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 8v4M12 16h.01" />
+          </svg>
+          <span>
+            追加のissueを取得できませんでした。もう一度お試しください。
+          </span>
+        </div>
+      )}
+    </div>
+  );
 
   const selectAllLabel =
     allState === "all"
@@ -896,7 +1169,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
           />
         )}
 
-        {load === "loading" && (
+        {listLoading && (
           <div className={styles.loading}>
             <div className={styles.loadingHead}>
               <svg
@@ -944,7 +1217,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
           </div>
         )}
 
-        {load === "error" && (
+        {listError && (
           <div className={styles.empty}>
             <div className={`${styles.emptyIcon} ${styles.emptyIconWarn}`}>
               <svg
@@ -975,7 +1248,11 @@ export default function ProjectIssues({ repo }: { repo: string }) {
               <button
                 type="button"
                 className={styles.primaryBtn}
-                onClick={() => fetchIssues("initial")}
+                onClick={() =>
+                  load === "error" || !activeStatus
+                    ? fetchIssues("initial")
+                    : loadTab(activeStatus, sort)
+                }
               >
                 <svg
                   width="15"
@@ -1007,7 +1284,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
           </div>
         )}
 
-        {ready && issues.length === 0 && (
+        {ready && emptyProject && (
           <div className={styles.empty}>
             <div className={styles.emptyIcon}>
               <svg
@@ -1055,7 +1332,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
           </div>
         )}
 
-        {ready && issues.length > 0 && rows.length === 0 && (
+        {ready && !emptyProject && rows.length === 0 && (
           <div className={`${styles.empty} ${styles.emptyCompact}`}>
             <div className={styles.noMatchTitle}>
               この条件に一致するissueはありません
@@ -1077,6 +1354,9 @@ export default function ProjectIssues({ repo }: { repo: string }) {
             </button>
           </div>
         )}
+        {/* 取得済みの分に一致するissueが無くても、続きを読み込めるようにする（デザインの
+            lm.showは絞り込みで0件の場合も表示する）。 */}
+        {ready && !emptyProject && rows.length === 0 && loadMoreBlock}
 
         {ready && rows.length > 0 && (
           <>
@@ -1359,9 +1639,12 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                 );
               })}
             </div>
+            {loadMoreBlock}
             <div className={styles.foot}>
-              {rows.length} 件を表示{hiddenDone}
-              {metaSelected ? " · マイルストーン/タグで絞り込み中" : ""}
+              <span>{footer.text}</span>
+              {footer.note && (
+                <span className={styles.footNote}>{footer.note}</span>
+              )}
             </div>
           </>
         )}

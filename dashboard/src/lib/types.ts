@@ -291,6 +291,32 @@ export interface ProjectIssuesResponse {
   labels?: string[] | null;
 }
 
+/**
+ * 状態タブのキー（issue #352）。状態ラベル5種、`untagged`（Openで状態ラベル未付与）、
+ * `open`（「すべて」で完了を表示しない）、`all`（「すべて」で完了も表示）。
+ */
+export type IssueStatusFilter = StatusLabel | "untagged" | "open" | "all";
+
+/** 状態タブごとの全件数（issue #352）。 */
+export type IssueCounts = Partial<Record<IssueStatusFilter, number>>;
+
+/** GET /api/projects/{owner}/{name}/issues の応答（状態タブ1つ分の1ページ、issue #352）。 */
+export interface ProjectIssuesPage {
+  repo: string;
+  status: IssueStatusFilter;
+  sort: "desc" | "asc";
+  /** サーバー側で並べ替え済み。最大50件。 */
+  issues: ProjectIssue[];
+  /** 続きを取得するカーソル。続きが無ければ`null`。 */
+  next_cursor: string | null;
+  has_more: boolean;
+  counts: IssueCounts;
+  /** 以下は初回（カーソルなし）のみ。 */
+  inbox?: InboxItem[];
+  open_milestones?: string[] | null;
+  labels?: string[] | null;
+}
+
 /** マイルストーンの変更指定（issue #305）。 */
 export type MilestoneChange =
   { mode: "keep" } | { mode: "clear" } | { mode: "set"; value: string };
