@@ -991,7 +991,8 @@ export default function ProjectIssues({ repo }: { repo: string }) {
         </div>
       </div>
 
-      {ready && orphans.length > 0 && (
+      {/* 状態タブの取得中も消さない（プロジェクト単位の取得結果から出す）。 */}
+      {load === "ready" && orphans.length > 0 && (
         <div className={styles.orphanBanner}>
           <span className={styles.orphanBannerIcon}>
             <WarningIcon size={16} />
@@ -1148,7 +1149,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
           </div>
         </div>
 
-        {ready && (
+        {load === "ready" && (
           <MetaFilter
             milestones={metaOptions.milestones}
             tags={metaOptions.tags}
