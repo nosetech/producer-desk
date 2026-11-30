@@ -396,6 +396,28 @@ def test_build_claude_command_instructs_work_report_section() -> None:
     assert "未対応の指摘がある場合は、その理由" in instruction
 
 
+def test_build_claude_command_instructs_ci_presence_judged_by_workflows() -> None:
+    """issue #350: CIの有無をチェック件数ではなくワークフロー定義で判断させること。
+
+    PR作成直後はCIが未開始でチェックが0件になるため、それだけで`未設定`と書いたり、
+    CI結果を確認しないままstatus:in-reviewへ遷移したりしないよう指示する。
+    """
+    command = build_claude_command(
+        session_id="new-id", resume=False, repo="nosetech/project-a", issue_number=12
+    )
+
+    flag_index = command.index("--append-system-prompt")
+    instruction = command[flag_index + 1]
+
+    assert "`.github/workflows/`のワークフロー定義" in instruction
+    assert "0件であることだけを理由に`未設定`と書かないでください" in instruction
+    assert "CI結果が出ていない間はstatus:in-reviewに遷移せず" in instruction
+    assert "ci-waitマーカー" in instruction
+    assert "推測で`完了`・`未設定`と書かないでください" in instruction
+    # 書式（ダッシュボードのパース対象）は変えない
+    assert "  **作業結果**\n  - CI: 完了\n" in instruction
+
+
 def test_build_claude_command_uses_stream_json_output_format() -> None:
     """issue #49の再発防止テスト。
 
