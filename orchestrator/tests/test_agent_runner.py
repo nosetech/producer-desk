@@ -414,6 +414,8 @@ def test_build_claude_command_instructs_ci_presence_judged_by_workflows() -> Non
     assert "CI結果が出ていない間はstatus:in-reviewに遷移せず" in instruction
     assert "ci-waitマーカー" in instruction
     assert "推測で`完了`・`未設定`と書かないでください" in instruction
+    # チェック0件のままci-waitを繰り返す無限再開を防ぐ（ci_watcherは0件を完了扱いする）
+    assert "再度ci-waitマーカーを出さないでください" in instruction
     # 書式（ダッシュボードのパース対象）は変えない
     assert "  **作業結果**\n  - CI: 完了\n" in instruction
 
