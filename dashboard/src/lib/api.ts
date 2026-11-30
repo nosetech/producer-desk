@@ -15,6 +15,8 @@ import {
   type Snippet,
   type PrCandidate,
   type ProgressResponse,
+  type IssueStatusFilter,
+  type ProjectIssuesPage,
   type ProjectIssuesResponse,
   type ProjectSettingsResponse,
   type ProjectsResponse,
@@ -467,12 +469,23 @@ export function patchIssuesMeta(
   }).then((res) => parseJsonOrThrow<IssuesMetaResult>(res));
 }
 
-export function fetchProjectIssues(
+/**
+ * 状態タブ1つ分のissueを最大50件取得する（issue #352）。`cursor`に前ページの
+ * `next_cursor`を渡すと続きを取得する。
+ */
+export function fetchProjectIssuesPage(
   repo: string,
-): Promise<ProjectIssuesResponse> {
-  return fetch(`${repoPath(repo)}/issues`, { cache: "no-store" }).then((res) =>
-    parseJsonOrThrow<ProjectIssuesResponse>(res),
-  );
+  status: IssueStatusFilter,
+  sort: "desc" | "asc",
+  cursor: string | null = null,
+): Promise<ProjectIssuesPage> {
+  // inbox・マイルストーン・ラベルはプロジェクト単位の再取得（postRefreshProject）で得るため、
+  // 初回ページでも省略させて取得を速くする（`meta=0`）。
+  const params = new URLSearchParams({ status, sort, meta: "0" });
+  if (cursor) params.set("cursor", cursor);
+  return fetch(`${repoPath(repo)}/issues?${params}`, {
+    cache: "no-store",
+  }).then((res) => parseJsonOrThrow<ProjectIssuesPage>(res));
 }
 
 /**

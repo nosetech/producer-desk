@@ -1,5 +1,5 @@
 import { STATUS_COUNT_UNTAGGED, statusCountMeta } from "./status";
-import type { ProjectIssue } from "./types";
+import type { IssueCounts, IssueStatusFilter, ProjectIssue } from "./types";
 
 /** issue一覧の状態フィルタのキー。`all`/`orphan`以外は`issueStatusKey`の値に一致する。 */
 export type IssueFilterKey = string;
@@ -38,33 +38,86 @@ export interface IssueFilterOption {
   count: number;
 }
 
+/**
+ * 状態フィルタに対応するサーバー側の状態タブ（issue #352）。「すべて」は完了を表示するかで
+ * `all` / `open`を切り替える。「停止の可能性」はサーバーから取得しない（`null`）。
+ */
+export function filterStatusKey(
+  filter: IssueFilterKey,
+  showDone: boolean,
+): IssueStatusFilter | null {
+  if (filter === FILTER_ORPHAN) return null;
+  if (filter === FILTER_ALL) return showDone ? "all" : "open";
+  return filter as IssueStatusFilter;
+}
+
+/**
+ * 状態フィルタのボタン一覧。件数はサーバーが返す全件数（`counts`、未取得は0）で、
+ * 取得済みの件数ではない（issue #352）。
+ */
 export function buildFilterOptions(
-  issues: ProjectIssue[],
+  counts: IssueCounts | null,
+  orphanCount: number,
   showDone: boolean,
 ): IssueFilterOption[] {
-  const open = issues.filter((i) => !isClosed(i));
-  const orphans = issues.filter((i) => i.is_orphaned);
   const options: IssueFilterOption[] = [];
-  if (orphans.length > 0) {
+  if (orphanCount > 0) {
     options.push({
       key: FILTER_ORPHAN,
       label: "停止の可能性",
-      count: orphans.length,
+      count: orphanCount,
     });
   }
   for (const key of STATUS_FILTER_ORDER) {
     options.push({
       key,
       label: issueStatusText(key),
-      count: issues.filter((i) => issueStatusKey(i) === key).length,
+      count: counts?.[key] ?? 0,
     });
   }
   options.push({
     key: FILTER_ALL,
     label: "すべて",
-    count: showDone ? issues.length : open.length,
+    count: counts?.[showDone ? "all" : "open"] ?? 0,
   });
   return options;
+}
+
+/**
+ * 一覧下部のフッター文言（issue #352、デザイン feature/issue-352-load-more）。
+ * 未取得分があるときは「取得済み / 全件数」を示し、マイルストーン/タグで絞り込み中なら
+ * 表示中の件数も併記して、絞り込みが取得済みのissueのみ対象である旨の注記を返す。
+ */
+export function issueFooterText({
+  shown,
+  fetched,
+  total,
+  hasMore,
+  metaSelected,
+  hiddenDone,
+}: {
+  shown: number;
+  fetched: number;
+  total: number;
+  hasMore: boolean;
+  metaSelected: boolean;
+  hiddenDone: string;
+}): { text: string; note: string | null } {
+  if (!hasMore) {
+    return {
+      text:
+        `${shown} 件を表示${hiddenDone}` +
+        (metaSelected ? " · マイルストーン/タグで絞り込み中" : ""),
+      note: null,
+    };
+  }
+  if (metaSelected) {
+    return {
+      text: `${shown} 件を表示（取得済み ${fetched} / ${total} 件）${hiddenDone}`,
+      note: " · 取得済みの issue のみ絞り込み中",
+    };
+  }
+  return { text: `${fetched} / ${total} 件を表示${hiddenDone}`, note: null };
 }
 
 export function filterIssues(

@@ -8,8 +8,12 @@ import type {
   ProjectExecutionSettings,
 } from "@/lib/types";
 import type { DashboardSettings } from "@/lib/settings";
-import type { IssueCacheLookup } from "@/lib/issueCache";
-import type { ProjectIssue } from "@/lib/types";
+import type {
+  IssueCacheEntry,
+  IssueCacheLookup,
+  IssueTabCache,
+} from "@/lib/issueCache";
+import type { IssueCounts } from "@/lib/types";
 import type { Job } from "@/lib/jobs";
 import type { JobSpec } from "@/lib/useJobs";
 
@@ -33,11 +37,17 @@ export interface AppContextValue {
   lookupIssues: (repo: string) => IssueCacheLookup;
   storeIssues: (
     repo: string,
-    issues: ProjectIssue[],
-    inbox: InboxItem[],
-    openMilestones: string[] | null,
-    repoLabels: string[] | null,
+    entry: Omit<IssueCacheEntry, "fetchedAt">,
   ) => void;
+  /** 状態タブ1つ分のキャッシュを差し替える（タブの初回取得・「さらに読み込む」、issue #352）。 */
+  storeIssuesTab: (
+    repo: string,
+    key: string,
+    tab: IssueTabCache,
+    counts: IssueCounts | null,
+  ) => void;
+  /** `refreshAfterAction`でキャッシュを破棄するたびに増える（表示中の一覧の再取得用、issue #352）。 */
+  issueCacheEpoch: number;
   showToast: (
     text: string,
     isError?: boolean,

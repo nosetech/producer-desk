@@ -111,6 +111,9 @@ class IssueSummary:
     # 利用リミット待ちで自動再開が予定されている判断待ちissueのみ（issue #331）。
     # `aggregate()`が判断待ち一覧を作る際に最新コメントのマーカーから埋める。
     limit_wait: LimitWaitInfo | None = None
+    # コメント総数（issue #352）。画面用のページ取得では最新1件のコメントだけを`comments`に
+    # 持つため、件数はここに入れる。Noneなら`len(comments)`。
+    comments_count: int | None = None
 
 
 @dataclass
@@ -343,8 +346,13 @@ class ProjectIssue:
 def build_project_issues(
     issues: list[IssueSummary],
     is_dispatch_active: IsDispatchActiveFn | None = None,
+    *,
+    sort_by_updated: bool = True,
 ) -> list[ProjectIssue]:
-    """1リポジトリのissue一覧を、issue一覧ページ向けに状態ラベル・孤立判定付きで整形する。"""
+    """1リポジトリのissue一覧を、issue一覧ページ向けに状態ラベル・孤立判定付きで整形する。
+
+    `sort_by_updated=False`なら入力の順序を保つ（サーバー側で並べ替え済みのページ、issue #352）。
+    """
     result: list[ProjectIssue] = []
     for issue in issues:
         if is_inbox_issue(issue):
@@ -358,7 +366,11 @@ def build_project_issues(
                 title=issue.title,
                 label=label,
                 state=issue.state,
-                comments_count=len(issue.comments),
+                comments_count=(
+                    issue.comments_count
+                    if issue.comments_count is not None
+                    else len(issue.comments)
+                ),
                 updated_at=issue.updated_at,
                 is_orphaned=label is not None
                 and _is_orphaned_in_progress(issue, label, is_dispatch_active),
@@ -366,7 +378,8 @@ def build_project_issues(
                 tags=[name for name in issue.labels if name not in STATUS_LABELS],
             )
         )
-    result.sort(key=lambda i: i.updated_at, reverse=True)
+    if sort_by_updated:
+        result.sort(key=lambda i: i.updated_at, reverse=True)
     return result
 
 

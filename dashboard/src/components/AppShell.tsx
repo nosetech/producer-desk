@@ -17,9 +17,11 @@ import {
   invalidateIssueCache,
   lookupIssueCache,
   storeIssueCache,
+  storeIssueTab,
   type IssueCacheEntry,
+  type IssueTabCache,
 } from "@/lib/issueCache";
-import type { ProjectIssue } from "@/lib/types";
+import type { IssueCounts } from "@/lib/types";
 import { AppProvider } from "./AppContext";
 import Header from "./Header";
 import Sidebar from "./Sidebar";
@@ -126,28 +128,28 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     [settings.issueCacheTtlMs],
   );
   const storeIssues = useCallback(
-    (
-      repo: string,
-      issues: ProjectIssue[],
-      inbox: InboxItem[],
-      openMilestones: string[] | null,
-      repoLabels: string[] | null,
-    ) => {
-      storeIssueCache(
-        issueCache.current,
-        repo,
-        issues,
-        inbox,
-        Date.now(),
-        openMilestones,
-        repoLabels,
-      );
+    (repo: string, entry: Omit<IssueCacheEntry, "fetchedAt">) => {
+      storeIssueCache(issueCache.current, repo, entry, Date.now());
     },
     [],
   );
+  const storeIssuesTab = useCallback(
+    (
+      repo: string,
+      key: string,
+      tab: IssueTabCache,
+      counts: IssueCounts | null,
+    ) => {
+      storeIssueTab(issueCache.current, repo, key, tab, counts);
+    },
+    [],
+  );
+  // 書き込み系操作の後にキャッシュを破棄したことを、表示中のissue一覧へ知らせる（issue #352）。
+  const [issueCacheEpoch, setIssueCacheEpoch] = useState(0);
   // 操作元が対象リポジトリを特定できないため、全リポジトリ分を破棄する。
   const refreshAfterAction = useCallback((): Promise<void> => {
     invalidateIssueCache(issueCache.current);
+    setIssueCacheEpoch((n) => n + 1);
     return refresh();
   }, [refresh]);
 
@@ -247,6 +249,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         refreshAfterAction,
         lookupIssues,
         storeIssues,
+        storeIssuesTab,
+        issueCacheEpoch,
         showToast,
         openReply,
         openNewTask,
