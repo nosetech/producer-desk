@@ -61,6 +61,7 @@ GitHub issueを分析して対応してください: issue番号 $ARGUMENTS
 
 - GitHub Actions による CI が実行される
 - CI 完了を待つ（`gh pr view <PR-number> --json statusCheckRollup` で確認）。**CI実行中であること自体は人間の判断が必要な状況ではない。**
+- **チェック0件はCI無しを意味しない**（issue #350）。PR作成・push直後はCIが未開始で`gh pr checks`が`no checks reported`を返したり`statusCheckRollup`が空になったりする。CIの有無は`.github/workflows/`のワークフロー定義（対象ブランチ・`paths`等の条件にPRが該当するか）で判断し、該当するワークフローがあればCI待ちとして扱う。作業結果セクションの`CI: 未設定`は、該当するワークフローが存在しないことを確認できた場合に限る
 - **まず、このセッションがオーケストレータから起動されたAgent Runnerかを判定する。** 以下の機械可読マーカーは、Agent Runnerの最終応答がissueコメントとして投稿され、オーケストレータ（`ci_watcher`）が`status:in-progress`のissueの最新コメントから読み取る経路でのみ意味を持つ。ユーザーと直接対話しているセッション（`/fix-github-issue`をCLIから手動実行した場合等）で返信に書いても、どこにも投稿されず何も起きないノイズになるため**付けない**。
   - Agent Runnerである: システムプロンプトに「producer-deskオーケストレータからディスパッチされたAgent Runnerとして」という趣旨の指示があり、かつ`echo "$OLLAMA_BENCH_PATH"`が空でない（Agent Runnerは子プロセスの環境変数として必ず設定する）。
   - 判断に迷う・どちらか一方しか満たさない場合は、Agent Runnerではない（対話セッション）として扱う。
