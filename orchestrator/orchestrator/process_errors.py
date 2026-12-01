@@ -21,10 +21,13 @@ _MASK = "***"
 # 認証情報（`https://user:token@github.com`）、`token=...`形式の値を対象にする。
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})"), _MASK),
-    (re.compile(r"(?i)\b(bearer|token)(\s+)[A-Za-z0-9._\-]{16,}"), rf"\1\2{_MASK}"),
+    (
+        re.compile(r"(?i)\b(bearer|authorization:\s*token)(\s+)[A-Za-z0-9._\-]{16,}"),
+        rf"\1\2{_MASK}",
+    ),
     (re.compile(r"(https?://)[^/\s:@]+:[^/\s@]+@"), rf"\1{_MASK}@"),
     (
-        re.compile(r"(?i)\b((?:access_|auth_|gh_|github_)?token|password|secret)=[^\s&]+"),
+        re.compile(r"(?i)\b(\w*token|password|secret)=[^\s&]+"),
         rf"\1={_MASK}",
     ),
 )
@@ -65,22 +68,30 @@ def format_process_error(
     """`CalledProcessError`/`TimeoutExpired`を、コマンド・終了コード・stderr・stdoutを含む1つの文字列にする。
 
     `stderr`/`stdout`は`str`/`bytes`/`None`のいずれもありうる。空のストリームは省略する。
-    各ストリームは`max_chars`文字で切り詰め、全体に機微情報のマスクをかける。
+    コマンド・各ストリームは機微情報をマスクしたうえで`max_chars`文字で切り詰める。
     """
+
+    # 切り詰めでトークンが途中で切れるとマスクのパターンに一致しなくなるため、
+    # マスクしてから切り詰める。
+    def clip(text: str) -> str:
+        return _truncate(mask_secrets(text), max_chars)
+
+    # コマンドにも`gh api graphql`のクエリやコメント本文が入りうるため切り詰める。
+    parts = [f"command: {clip(_format_cmd(error.cmd))}"]
     if isinstance(error, subprocess.TimeoutExpired):
-        parts = [f"command: {_format_cmd(error.cmd)}", f"timeout: {error.timeout}秒"]
+        parts.append(f"timeout: {error.timeout}秒")
     else:
-        parts = [f"command: {_format_cmd(error.cmd)}", f"returncode: {error.returncode}"]
+        parts.append(f"returncode: {error.returncode}")
     stderr = _to_text(error.stderr).strip()
     stdout = _to_text(error.stdout).strip()
-    parts.append(f"stderr: {_truncate(stderr, max_chars) if stderr else '(なし)'}")
+    parts.append(f"stderr: {clip(stderr) if stderr else '(なし)'}")
     if stdout:
-        parts.append(f"stdout: {_truncate(stdout, max_chars)}")
-    return mask_secrets(", ".join(parts))
+        parts.append(f"stdout: {clip(stdout)}")
+    return ", ".join(parts)
 
 
 def describe_error(error: BaseException, *, max_chars: int = DEFAULT_MAX_OUTPUT_CHARS) -> str:
     """任意の例外を`型名: 説明`にする。外部コマンドの失敗なら`stderr`等も含める。"""
     if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
         return f"{type(error).__name__}: {format_process_error(error, max_chars=max_chars)}"
-    return mask_secrets(_truncate(f"{type(error).__name__}: {error}", max_chars))
+    return _truncate(mask_secrets(f"{type(error).__name__}: {error}"), max_chars)

@@ -65,3 +65,28 @@ def test_describe_error_for_process_and_generic_errors() -> None:
     assert describe_error(_error("boom")).startswith("CalledProcessError: command: gh pr list")
     assert "stderr: boom" in describe_error(_error("boom"))
     assert describe_error(RuntimeError("x")) == "RuntimeError: x"
+
+
+def test_format_truncates_long_command() -> None:
+    err = subprocess.CalledProcessError(1, ["gh", "api", "graphql", "-f", "q" * 100], stderr="e")
+    text = format_process_error(err, max_chars=20)
+    assert "command: gh api graphql -f qq...（" in text
+    assert "q" * 21 not in text
+
+
+def test_format_masks_token_crossing_truncation_boundary() -> None:
+    """切り詰め位置をまたぐトークンも一部が漏れないこと（マスク→切り詰めの順）。"""
+    token = "ghp_" + "A" * 36
+    text = format_process_error(_error("x" * 14 + " " + token), max_chars=20)
+    assert "ghp_" not in text
+    assert "AAAA" not in text
+
+
+def test_mask_secrets_does_not_mask_plain_words_after_token() -> None:
+    assert mask_secrets("invalid token authenticationfailedabc") == (
+        "invalid token authenticationfailedabc"
+    )
+    assert mask_secrets("Authorization: token abcdefghijklmnopqrstu") == (
+        "Authorization: token ***"
+    )
+    assert mask_secrets("refresh_token=abc&id_token=def") == "refresh_token=***&id_token=***"
