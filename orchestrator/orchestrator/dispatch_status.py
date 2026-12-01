@@ -33,6 +33,7 @@ from orchestrator.labels import (
     GetLabelsFn,
     RemoveLabelFn,
 )
+from orchestrator.process_errors import format_process_error
 
 DispatchState = Literal[
     "running", "queued", "completed", "not_dispatched", "orphaned_in_progress", "not_managed"
@@ -221,6 +222,9 @@ def handle_redispatch(
         on_stage("comment")
     except subprocess.CalledProcessError as e:
         logger.warning(
-            "%s#%s の再実行記録コメント投稿に失敗しました: %s", issue.repo, issue.number, e
+            "%s#%s の再実行記録コメント投稿に失敗しました: %s",
+            issue.repo,
+            issue.number,
+            format_process_error(e),
         )
     return status

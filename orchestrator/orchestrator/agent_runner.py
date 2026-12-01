@@ -71,6 +71,7 @@ from orchestrator.litellm_proxy import build_env_overrides as litellm_build_env_
 from orchestrator.litellm_proxy import is_healthy as litellm_is_healthy
 from orchestrator.litellm_proxy import resolve_api_key as litellm_resolve_api_key
 from orchestrator.litellm_proxy import resolve_base_url as litellm_resolve_base_url
+from orchestrator.process_errors import format_process_error
 from orchestrator.prompts import (
     USER_NAME_SPEC,
     PromptSpec,
@@ -926,11 +927,12 @@ def _ensure_pr_issue_reference(
             return
 
         append_pr_issue_reference_fn(repo, pr["number"], issue_number, existing_body)
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as e:
         logger.warning(
-            "issue %s#%d のPR参照補完処理中にghまたはgitコマンドが失敗しました。",
+            "issue %s#%d のPR参照補完処理中にghまたはgitコマンドが失敗しました。（%s）",
             repo,
             issue_number,
+            format_process_error(e),
             exc_info=True,
         )
 
@@ -949,8 +951,13 @@ def _has_open_pr_for_worktree(
     try:
         branch = get_current_branch_fn(str(worktree_path))
         return find_open_pr_by_branch_fn(repo, branch) is not None
-    except subprocess.CalledProcessError:
-        logger.warning("オープンPRの有無の判定に失敗しました: %s", repo, exc_info=True)
+    except subprocess.CalledProcessError as e:
+        logger.warning(
+            "オープンPRの有無の判定に失敗しました: %s（%s）",
+            repo,
+            format_process_error(e),
+            exc_info=True,
+        )
         return False
 
 

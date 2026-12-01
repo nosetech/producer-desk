@@ -39,6 +39,7 @@ from orchestrator.labels import (
     RemoveLabelFn,
     transition_label,
 )
+from orchestrator.process_errors import format_process_error
 
 logger = logging.getLogger(__name__)
 
@@ -179,13 +180,14 @@ def process_ci_waiting_issues(
             # `CI_WAIT_TIMEOUT`のフェイルセーフでneeds-human-decisionへ落とす。
             try:
                 checks: list[dict] | None = get_pr_status_check_rollup(repo, pr_number)
-            except subprocess.CalledProcessError:
+            except subprocess.CalledProcessError as e:
                 logger.warning(
                     "%s#%s (PR #%s) のCIステータス取得に失敗しました。次回ポーリングで"
-                    "再試行します。",
+                    "再試行します。（%s）",
                     repo,
                     issue.number,
                     pr_number,
+                    format_process_error(e),
                     exc_info=True,
                 )
                 checks = None

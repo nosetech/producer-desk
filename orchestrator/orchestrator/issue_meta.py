@@ -7,11 +7,15 @@ issueごとに実行し、部分失敗を許容する。
 
 from __future__ import annotations
 
+import logging
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from orchestrator.labels import STATUS_LABELS, GetLabelsFn
+from orchestrator.process_errors import format_process_error
+
+logger = logging.getLogger(__name__)
 
 # 1リクエストで変更できるissue数の上限。
 MAX_META_ISSUES = 100
@@ -115,5 +119,11 @@ def apply_meta(
             )
             succeeded.append(number)
         except subprocess.CalledProcessError as e:
+            logger.warning(
+                "%s#%s のメタ情報更新でghコマンドが失敗しました: %s",
+                repo,
+                number,
+                format_process_error(e),
+            )
             failed.append({"number": number, "error": f"ghコマンドが失敗しました: {e}"})
     return {"succeeded": succeeded, "failed": failed}

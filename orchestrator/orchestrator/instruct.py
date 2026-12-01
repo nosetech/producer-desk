@@ -46,6 +46,7 @@ from orchestrator.labels import (
 )
 from orchestrator.limit_wait import LIMIT_WAIT_CANCEL_MARKER
 from orchestrator.media_uploads import SavedAttachment, append_attachment_paths
+from orchestrator.process_errors import format_process_error
 from orchestrator.prompts import PromptSpec, load_prompt_text
 from orchestrator.worktree import SyncWorktreeFn
 from orchestrator.worktree import sync_worktree_after_branch_delete as gh_sync_worktree
@@ -319,7 +320,11 @@ def handle_instruct(
             on_stage("branch_delete")
         except subprocess.CalledProcessError as e:
             logger.warning(
-                "%s#%s (PR #%s) のブランチ削除に失敗しました: %s", repo, issue_number, pr_number, e
+                "%s#%s (PR #%s) のブランチ削除に失敗しました: %s",
+                repo,
+                issue_number,
+                pr_number,
+                format_process_error(e),
             )
             branch = None
             on_stage("branch_delete_skipped")

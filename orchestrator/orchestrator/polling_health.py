@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from orchestrator.process_errors import describe_error
 from orchestrator.slack_notifier import (
     GetWebhookUrlFn,
     PostWebhookFn,
@@ -26,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 # 連続失敗がこの回数に達したら通知する（5分間隔なら約15分）
 DEFAULT_FAILURE_THRESHOLD = 3
+# `last_error`（Slack通知にも載る）に含める外部コマンド出力の最大文字数（issue #354）
+LAST_ERROR_MAX_OUTPUT_CHARS = 500
 # ポーリング間隔のこの倍数以上成功がなければ停滞とみなす
 STALL_INTERVAL_MULTIPLIER = 3
 # 停滞判定の下限（短いポーリング間隔でも誤検知しないため）
@@ -59,7 +62,7 @@ class PollingHealth:
         """失敗を記録し、現在の連続失敗回数を返す。"""
         with self._lock:
             self._consecutive_failures += 1
-            self._last_error = f"{type(error).__name__}: {error}"
+            self._last_error = describe_error(error, max_chars=LAST_ERROR_MAX_OUTPUT_CHARS)
             return self._consecutive_failures
 
     @property
