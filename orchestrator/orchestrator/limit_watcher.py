@@ -32,6 +32,7 @@ from orchestrator.labels import (
     transition_label,
 )
 from orchestrator.limit_wait import build_limit_resume_message
+from orchestrator.process_errors import format_process_error
 
 logger = logging.getLogger(__name__)
 
@@ -74,12 +75,13 @@ def process_limit_waiting_issues(
                     add_label=add_label,
                     remove_label=remove_label,
                 )
-            except subprocess.CalledProcessError:
+            except subprocess.CalledProcessError as e:
                 logger.warning(
                     "%s#%s の利用リミット待ちからの自動再開でラベル遷移に失敗しました。"
-                    "次回ポーリングで再試行します。",
+                    "次回ポーリングで再試行します。（%s）",
                     repo,
                     issue.number,
+                    format_process_error(e),
                     exc_info=True,
                 )
                 continue

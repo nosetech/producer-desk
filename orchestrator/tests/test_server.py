@@ -22,6 +22,7 @@ from orchestrator.aggregation import (
 )
 from orchestrator.config import EXECUTION_MODE_CLAUDE_CODE, EXECUTION_MODE_LITELLM_PROXY, Project
 from orchestrator.dispatch_queue import DispatchQueue
+from orchestrator.github_client import IssuePage
 from orchestrator.labels import (
     STATUS_CLOSED,
     STATUS_IN_PROGRESS,
@@ -127,6 +128,16 @@ def _recording_dispatch_queue() -> tuple[
     return DispatchQueue(dispatch_fn=dispatch_fn), calls, event
 
 
+def _empty_issue_page(repo: str, **kwargs) -> IssuePage:
+    return IssuePage(
+        issues=[],
+        next_cursor=None,
+        has_more=False,
+        counts={},
+        inbox=None if kwargs.get("cursor") else [],
+    )
+
+
 def _run_server(store: StateStore, **kwargs) -> tuple:
     # list_issuesを指定しないテストは、instruct/create_issue成功後の同期state再取得
     # （issue #70）で実際の`gh`コマンドを叩かないよう、空リストを返すフェイクを既定にする。
@@ -136,6 +147,8 @@ def _run_server(store: StateStore, **kwargs) -> tuple:
     kwargs.setdefault("list_open_milestones", lambda repo: [])
     kwargs.setdefault("list_repo_labels", lambda repo: [])
     kwargs.setdefault("list_linked_prs", lambda repo, n: [])
+    # issue一覧のページ取得（issue #352）も実際の`gh api graphql`は叩かない。
+    kwargs.setdefault("list_issue_page", _empty_issue_page)
     server = make_server(store, host="127.0.0.1", port=0, **kwargs)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1752,62 +1765,198 @@ def test_patch_project_settings_missing_execution_mode_returns_400() -> None:
 def test_get_project_issues_returns_issues_with_status_and_orphan_flag() -> None:
     store = StateStore()
     dispatch_queue, _, _ = _recording_dispatch_queue()
+    calls: list[dict] = []
 
-    def fake_list_issues(repo: str) -> list[IssueSummary]:
-        return [
-            IssueSummary(
-                repo=repo,
-                number=1,
-                title="作業中の孤立issue",
-                labels=[STATUS_IN_PROGRESS, "bug"],
-                comments=[{"body": "c"}],
-                updated_at="2026-08-01T00:00:00Z",
-                milestone="v1.0",
-            ),
-            IssueSummary(
-                repo=repo,
-                number=2,
-                title="タグなし",
-                labels=[],
-                comments=[],
-                updated_at="2026-08-02T00:00:00Z",
-            ),
-            IssueSummary(
-                repo=repo,
-                number=3,
-                title="クローズ済み",
-                labels=[],
-                comments=[],
-                updated_at="2026-07-01T00:00:00Z",
-                state="CLOSED",
-            ),
-        ]
+    def fake_page(repo: str, **kwargs) -> IssuePage:
+        calls.append(kwargs)
+        return IssuePage(
+            issues=[
+                # 検索は更新日時順に並べて返す。サーバー側で並べ替えず、この順序を保つ。
+                IssueSummary(
+                    repo=repo,
+                    number=1,
+                    title="作業中の孤立issue",
+                    labels=[STATUS_IN_PROGRESS, "bug"],
+                    comments=[{"body": "c"}],
+                    updated_at="2026-08-01T00:00:00Z",
+                    milestone="v1.0",
+                    comments_count=4,
+                ),
+                IssueSummary(
+                    repo=repo,
+                    number=2,
+                    title="タグなし",
+                    labels=[],
+                    comments=[],
+                    updated_at="2026-08-02T00:00:00Z",
+                ),
+                IssueSummary(
+                    repo=repo,
+                    number=3,
+                    title="クローズ済み",
+                    labels=[],
+                    comments=[],
+                    updated_at="2026-07-01T00:00:00Z",
+                    state="CLOSED",
+                ),
+            ],
+            next_cursor="NEXT",
+            has_more=True,
+            counts={"status:todo": 7},
+            inbox=[
+                IssueSummary(
+                    repo=repo,
+                    number=9,
+                    title="メモ",
+                    labels=["inbox"],
+                    comments=[],
+                    updated_at="2026-08-02T00:00:00Z",
+                ),
+                # 状態ラベル付きはinbox項目ではない（issue #288）。
+                IssueSummary(
+                    repo=repo,
+                    number=10,
+                    title="昇格済み",
+                    labels=["inbox", "status:todo"],
+                    comments=[],
+                    updated_at="2026-08-02T00:00:00Z",
+                ),
+            ],
+        )
 
     server, _ = _run_server(
         store,
         projects=[PROJECT_A],
         dispatch_queue=dispatch_queue,
-        list_issues=fake_list_issues,
+        list_issue_page=fake_page,
     )
     try:
-        status, body = _get(server, "/api/projects/nosetech/project-a/issues")
+        status, body = _get(server, "/api/projects/nosetech/project-a/issues?status=all")
         assert status == 200
+        assert calls == [
+            {
+                "status": "all",
+                "sort": "desc",
+                "limit": 50,
+                "cursor": None,
+                "include_inbox": True,
+            }
+        ]
         assert body["repo"] == "nosetech/project-a"
-        # 更新が新しい順。
-        assert [i["number"] for i in body["issues"]] == [2, 1, 3]
+        assert body["status"] == "all"
+        assert [i["number"] for i in body["issues"]] == [1, 2, 3]
+        assert body["next_cursor"] == "NEXT"
+        assert body["has_more"] is True
+        assert body["counts"] == {"status:todo": 7}
+        assert [i["number"] for i in body["inbox"]] == [9]
         by_number = {i["number"]: i for i in body["issues"]}
         assert by_number[1]["label"] == STATUS_IN_PROGRESS
         assert by_number[1]["is_orphaned"] is True
-        assert by_number[1]["comments_count"] == 1
+        assert by_number[1]["comments_count"] == 4
         assert by_number[1]["milestone"] == "v1.0"
         assert by_number[1]["tags"] == ["bug"]
         assert by_number[2]["milestone"] is None
         assert by_number[2]["tags"] == []
         assert by_number[2]["label"] is None
         assert by_number[2]["is_orphaned"] is False
+        assert by_number[2]["comments_count"] == 0
         assert by_number[3]["label"] == STATUS_CLOSED
         # テスト既定のフェイクはオープン中マイルストーン無し（issue #308）。
         assert body["open_milestones"] == []
+    finally:
+        server.shutdown()
+
+
+def test_get_project_issues_passes_query_and_omits_extras_with_cursor() -> None:
+    dispatch_queue, _, _ = _recording_dispatch_queue()
+    calls: list[dict] = []
+
+    def fake_page(repo: str, **kwargs) -> IssuePage:
+        calls.append(kwargs)
+        return _empty_issue_page(repo, **kwargs)
+
+    server, _ = _run_server(
+        StateStore(), projects=[PROJECT_A], dispatch_queue=dispatch_queue, list_issue_page=fake_page
+    )
+    try:
+        status, body = _get(
+            server,
+            "/api/projects/nosetech/project-a/issues"
+            "?status=status%3Aclosed&sort=asc&limit=80&cursor=Y3Vy",
+        )
+        assert status == 200
+        # limitは上限50に丸める。
+        assert calls == [
+            {
+                "status": "status:closed",
+                "sort": "asc",
+                "limit": 50,
+                "cursor": "Y3Vy",
+                "include_inbox": False,
+            }
+        ]
+        assert "inbox" not in body
+        assert "open_milestones" not in body
+        assert "labels" not in body
+    finally:
+        server.shutdown()
+
+
+def test_get_project_issues_omits_extras_when_meta_is_0() -> None:
+    dispatch_queue, _, _ = _recording_dispatch_queue()
+    calls: list[dict] = []
+    milestone_calls: list[str] = []
+
+    def fake_page(repo: str, **kwargs) -> IssuePage:
+        calls.append(kwargs)
+        return _empty_issue_page(repo, **kwargs)
+
+    def fake_milestones(repo: str) -> list[str]:
+        milestone_calls.append(repo)
+        return []
+
+    server, _ = _run_server(
+        StateStore(),
+        projects=[PROJECT_A],
+        dispatch_queue=dispatch_queue,
+        list_issue_page=fake_page,
+        list_open_milestones=fake_milestones,
+    )
+    try:
+        _, body = _get(server, "/api/projects/nosetech/project-a/issues?status=open&meta=0")
+        assert calls[0]["include_inbox"] is False
+        assert milestone_calls == []
+        assert "inbox" not in body
+        assert "labels" not in body
+    finally:
+        server.shutdown()
+
+
+def test_get_project_issues_defaults_to_open_status() -> None:
+    dispatch_queue, _, _ = _recording_dispatch_queue()
+    calls: list[dict] = []
+
+    def fake_page(repo: str, **kwargs) -> IssuePage:
+        calls.append(kwargs)
+        return _empty_issue_page(repo, **kwargs)
+
+    server, _ = _run_server(
+        StateStore(), projects=[PROJECT_A], dispatch_queue=dispatch_queue, list_issue_page=fake_page
+    )
+    try:
+        _get(server, "/api/projects/nosetech/project-a/issues")
+        assert calls[0]["status"] == "open"
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize("query", ["status=bogus", "sort=newest", "limit=abc", "limit=0"])
+def test_get_project_issues_rejects_invalid_query(query: str) -> None:
+    dispatch_queue, _, _ = _recording_dispatch_queue()
+    server, _ = _run_server(StateStore(), projects=[PROJECT_A], dispatch_queue=dispatch_queue)
+    try:
+        status, _ = _get_allow_error(server, f"/api/projects/nosetech/project-a/issues?{query}")
+        assert status == 400
     finally:
         server.shutdown()
 
@@ -1916,14 +2065,14 @@ def test_get_project_issues_returns_502_when_gh_fails() -> None:
     store = StateStore()
     dispatch_queue, _, _ = _recording_dispatch_queue()
 
-    def failing_list_issues(repo: str) -> list[IssueSummary]:
+    def failing_page(repo: str, **kwargs) -> IssuePage:
         raise subprocess.CalledProcessError(1, "gh")
 
     server, _ = _run_server(
         store,
         projects=[PROJECT_A],
         dispatch_queue=dispatch_queue,
-        list_issues=failing_list_issues,
+        list_issue_page=failing_page,
     )
     try:
         try:

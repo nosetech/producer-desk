@@ -71,6 +71,7 @@ from orchestrator.litellm_proxy import build_env_overrides as litellm_build_env_
 from orchestrator.litellm_proxy import is_healthy as litellm_is_healthy
 from orchestrator.litellm_proxy import resolve_api_key as litellm_resolve_api_key
 from orchestrator.litellm_proxy import resolve_base_url as litellm_resolve_base_url
+from orchestrator.process_errors import format_process_error
 from orchestrator.prompts import (
     USER_NAME_SPEC,
     PromptSpec,
@@ -299,6 +300,10 @@ AGENT_RUNNER_PR_INSTRUCTION = (
 # あることが読み取れなかった）。「最終応答が無編集で投稿される」という説明
 # 自体はAGENT_RUNNER_COMMENT_MARKER_INSTRUCTIONに既にあるため重複させず、
 # ここでは「人間向け報告として何を書くべきか」の指示のみを追加する。
+# issue #350: 「作業結果」のCIの値について、PR作成直後（CI未開始）の`gh pr checks`の
+# 「チェック0件」を「CIワークフローが無い」と取り違えて`未設定`と書き、CI結果を
+# 確認しないままstatus:in-reviewへ遷移する誤判定が起きた（deep-tracker #135）。
+# CIの有無は`.github/workflows/`の定義で判断し、結果が出るまではci-waitにする旨を明示する。
 AGENT_RUNNER_FINAL_MESSAGE_INSTRUCTION = (
     "セッション終了時の最終応答はissueコメントとして{user_name}に投稿されます。"
     "{user_name}向けの状況報告であることを踏まえ、次の点を意識して書いてください。\n"
@@ -321,8 +326,22 @@ AGENT_RUNNER_FINAL_MESSAGE_INSTRUCTION = (
     "  **作業結果**\n"
     "  - CI: 完了\n"
     "  - レビュー: 指摘3件（対応済2件・未対応1件）\n"
-    "  ※ CIの値は、CIが正常終了した場合は`完了`、CIワークフローが無いリポジトリでは"
+    "  ※ CIの値は、CIが正常終了した場合は`完了`、PRに該当するCIワークフローが無い場合は"
     "`未設定`と書いてください。\n"
+    "  ※ CIの有無は、`gh pr checks`や`statusCheckRollup`のチェック件数ではなく、"
+    "`.github/workflows/`のワークフロー定義（対象ブランチ・`paths`等の条件にPRが該当するか）"
+    "で判断してください。PR作成・push直後はCIが未開始でチェックが0件になるため、"
+    "0件であることだけを理由に`未設定`と書かないでください。"
+    "`未設定`と書けるのは、PRに該当するワークフローが`.github/workflows/`に存在しないことを"
+    "確認できた場合に限ります。\n"
+    "  ※ 該当するワークフローがある場合は、最新コミットでCIの実行が始まり成功したことを"
+    "確認してから`完了`と書いてください。CI結果が出ていない間はstatus:in-reviewに遷移せず、"
+    "status:in-progressのままCI完了待ち（ci-waitマーカー）としてターンを終えてください。"
+    "確認できていないのに推測で`完了`・`未設定`と書かないでください。\n"
+    "  ※ CI完了待ちから再開された後もチェックが0件のままの場合は、再度ci-waitマーカーを"
+    "出さないでください（チェック0件は完了扱いで即座に再開されるため、待機が繰り返されます）。"
+    "ワークフローの条件・Actionsの実行状況を調べ、CIが動かない原因が分からなければ"
+    "needs-human-decisionへ遷移してください。\n"
     "  ※ レビューの値は、コードレビューを実施しなかった場合は`未実施`、実施した場合は"
     "`指摘X件（対応済X件・未対応X件）`の形で件数を書いてください（指摘0件なら"
     "`指摘0件（対応済0件・未対応0件）`）。\n"
@@ -908,11 +927,12 @@ def _ensure_pr_issue_reference(
             return
 
         append_pr_issue_reference_fn(repo, pr["number"], issue_number, existing_body)
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as e:
         logger.warning(
-            "issue %s#%d のPR参照補完処理中にghまたはgitコマンドが失敗しました。",
+            "issue %s#%d のPR参照補完処理中にghまたはgitコマンドが失敗しました。（%s）",
             repo,
             issue_number,
+            format_process_error(e),
             exc_info=True,
         )
 
@@ -931,8 +951,13 @@ def _has_open_pr_for_worktree(
     try:
         branch = get_current_branch_fn(str(worktree_path))
         return find_open_pr_by_branch_fn(repo, branch) is not None
-    except subprocess.CalledProcessError:
-        logger.warning("オープンPRの有無の判定に失敗しました: %s", repo, exc_info=True)
+    except subprocess.CalledProcessError as e:
+        logger.warning(
+            "オープンPRの有無の判定に失敗しました: %s（%s）",
+            repo,
+            format_process_error(e),
+            exc_info=True,
+        )
         return False
 
 

@@ -1,11 +1,13 @@
 import { proxyToOrchestrator } from "@/lib/orchestrator";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ owner: string; name: string }> },
 ) {
   const { owner, name } = await params;
-  return proxyToOrchestrator(`/api/projects/${owner}/${name}/issues`);
+  // 状態タブ・並び順・件数・カーソル（issue #352）をそのまま渡す。
+  const { search } = new URL(request.url);
+  return proxyToOrchestrator(`/api/projects/${owner}/${name}/issues${search}`);
 }
 
 export async function POST(

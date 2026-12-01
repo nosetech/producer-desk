@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,28 @@ GIF = b"GIF89a" + b"\x00" * 16
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 16
 MOV = b"\x00\x00\x00\x14ftypqt  " + b"\x00" * 16
 WEBM = b"\x1a\x45\xdf\xa3" + b"\x00" * 16
+
+
+def _saved_files(base: Path) -> list[Path]:
+    """base配下のファイル一覧を返す。
+
+    サーバーは応答を返した後のfinallyで一時ファイル・ディレクトリを削除するため、
+    走査中に消えたエントリによるFileNotFoundErrorは「削除済み」とみなして許容する。
+    """
+    try:
+        return [p for p in base.rglob("*") if p.is_file()]
+    except FileNotFoundError:
+        return _saved_files(base) if base.exists() else []
+
+
+def _wait_until_no_saved_files(base: Path, timeout: float = 2.0) -> list[Path]:
+    """応答後の一時ファイル削除の完了を最大timeout秒待ち、残ったファイルを返す（issue #347）。"""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = _saved_files(base)
+        if not remaining or time.monotonic() >= deadline:
+            return remaining
+        time.sleep(0.02)
 
 
 def _att(name: str, data: bytes) -> dict:
@@ -454,7 +477,7 @@ def test_server_instruct_removes_files_when_posting_fails(tmp_path: Path) -> Non
             {"action": "instruct", "message": "x", "attachments": [_att("a.png", PNG)]},
         )
         assert status == 502
-        assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+        assert _wait_until_no_saved_files(tmp_path) == []
     finally:
         server.shutdown()
 
@@ -485,7 +508,7 @@ def test_server_create_issue_queued_removes_files_after_posting(tmp_path: Path) 
         assert status == 201
         assert body["issue_number"] == 30
         assert created == [("nosetech/project-a", "t", "p", [WEBM])]
-        assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+        assert _wait_until_no_saved_files(tmp_path) == []
     finally:
         server.shutdown()
 

@@ -31,6 +31,7 @@ from orchestrator.dispatch_queue import DispatchQueue
 from orchestrator.execution_mode import ExecutionSettings, parse_override_directive
 from orchestrator.litellm_proxy import build_env_overrides
 from orchestrator.plan_jobs import PlanJob, PlanJobStore
+from orchestrator.process_errors import describe_error
 from orchestrator.prompts import (
     USER_NAME_SPEC,
     PromptSpec,
@@ -188,7 +189,9 @@ def prepare_worktree(worktree_path: str, *, run: Callable[..., object] = subproc
         )
     except (subprocess.CalledProcessError, OSError) as e:
         logger.warning(
-            "%s をdevelop最新へ合わせられませんでした（現状のまま続行）: %s", worktree_path, e
+            "%s をdevelop最新へ合わせられませんでした（現状のまま続行）: %s",
+            worktree_path,
+            describe_error(e),
         )
 
 

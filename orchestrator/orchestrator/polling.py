@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -22,6 +23,7 @@ from orchestrator.github_client import list_issues as gh_list_issues
 from orchestrator.github_client import list_linked_prs as gh_list_linked_prs
 from orchestrator.labels import STATUS_IN_REVIEW, STATUS_NEEDS_HUMAN_DECISION
 from orchestrator.polling_health import PollingHealth
+from orchestrator.process_errors import format_process_error
 
 DEFAULT_INTERVAL_SECONDS = DEFAULT_POLLING_INTERVAL_SECONDS
 
@@ -168,6 +170,10 @@ def run_polling_loop(
                 "ポーリング周期でエラーが発生しました（連続失敗 %d 回）。次周期で再試行します",
                 consecutive_failures,
             )
+            # `CalledProcessError`のトレースバックには`stderr`が含まれないため、失敗原因
+            # （APIの5xx・レート制限・認証エラー等）を調べられるよう別途出力する（issue #354）。
+            if isinstance(e, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+                logger.error("外部コマンドの失敗詳細: %s", format_process_error(e))
 
         if stop.wait(interval_seconds):
             return

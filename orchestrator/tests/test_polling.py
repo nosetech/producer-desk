@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import subprocess
 import threading
 
 from orchestrator.aggregation import IssueSummary, PrCandidate
@@ -275,3 +277,35 @@ def test_poll_once_decision_without_pr_keeps_pr_unset() -> None:
 
     assert state.decisions[0].pr_number is None
     assert state.decisions[0].pr_candidates == []
+
+
+def test_run_polling_loop_logs_stderr_of_failed_gh_command(caplog) -> None:
+    """ghの失敗時に`returncode`・`stderr`をログへ出し、ループは継続する（issue #354）。"""
+    calls: list[int] = []
+    stop_event = threading.Event()
+
+    def list_issues(repo: str) -> list[IssueSummary]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(
+                1, ["gh", "issue", "list"], stderr="HTTP 502: Bad Gateway"
+            )
+        stop_event.set()
+        return []
+
+    with caplog.at_level(logging.ERROR, logger="orchestrator.polling"):
+        run_polling_loop(
+            [PROJECT_A],
+            interval_seconds=0,
+            on_update=lambda state: None,
+            list_issues=list_issues,
+            stop_event=stop_event,
+        )
+
+    assert len(calls) == 2
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("ポーリング周期でエラーが発生しました（連続失敗 1 回）" in m for m in messages)
+    detail = [m for m in messages if "外部コマンドの失敗詳細" in m]
+    assert len(detail) == 1
+    assert "returncode: 1" in detail[0]
+    assert "stderr: HTTP 502: Bad Gateway" in detail[0]

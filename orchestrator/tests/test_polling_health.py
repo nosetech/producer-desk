@@ -1,5 +1,6 @@
 """ポーリング健全性の検知・通知のテスト（issue #279）。"""
 
+import subprocess
 import threading
 
 from orchestrator.config import Project
@@ -121,3 +122,20 @@ def test_run_polling_loop_records_health() -> None:
     snap = health.snapshot(interval_seconds=300)
     assert snap["consecutive_failures"] == 0
     assert snap["last_success_at"] is not None
+
+
+def test_last_error_includes_stderr_of_failed_command() -> None:
+    """`last_error`（Slack通知にも載る）にghのstderr抜粋を含める（issue #354）。"""
+    health = PollingHealth()
+    health.record_failure(
+        subprocess.CalledProcessError(1, ["gh", "pr", "list"], stderr="x" * 600 + "tail")
+    )
+    last_error = health.snapshot(interval_seconds=300)["last_error"]
+    assert last_error.startswith("CalledProcessError: command: gh pr list, returncode: 1")
+    assert "stderr: " + "x" * 500 + "...（104文字省略）" in last_error
+
+
+def test_last_error_for_generic_exception_unchanged() -> None:
+    health = PollingHealth()
+    health.record_failure(RuntimeError("boom"))
+    assert health.snapshot(interval_seconds=300)["last_error"] == "RuntimeError: boom"

@@ -795,7 +795,98 @@
   color: var(--text-tertiary);
 }
 
+/* 絞り込みが取得済みのissueのみ対象である旨の注記（issue #352、デザインの lm.note）。 */
+.footNote {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+/* ---- さらに読み込む（issue #352、デザイン feature/issue-352-load-more の lm.*） ---- */
+
+.loadMore {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.loadMoreBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  min-width: 240px;
+  padding: 0 16px;
+  box-sizing: border-box;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+
+.loadMoreBtn:hover:not(:disabled) {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+}
+
+.loadMoreBtn:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+
+.loadMoreBtnFailed {
+  border-color: var(--warn);
+}
+
+.loadMoreRest {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+
+.loadMoreSpin {
+  flex: none;
+  color: var(--accent-blue);
+  animation: spin 1s linear infinite;
+}
+
+.loadMoreErr {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--warn);
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: pretty;
+}
+
 @media (max-width: 640px) {
+  .loadMore {
+    padding: 6px 12px 2px;
+    border-top: none;
+  }
+
+  .loadMoreBtn {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  .loadMoreErr {
+    text-align: left;
+  }
+
   .page {
     gap: 15px;
     padding: 16px 14px 92px;

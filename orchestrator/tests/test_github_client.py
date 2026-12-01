@@ -15,6 +15,8 @@ from orchestrator.github_client import (
     get_issue_detail,
     get_pr_branch,
     get_pr_status_check_rollup,
+    issue_filter_query,
+    list_issue_page,
     list_issues,
     list_linked_prs,
     list_open_milestones,
@@ -138,25 +140,87 @@ def test_list_issues_parses_closed_state() -> None:
     assert result[0].state == "CLOSED"
 
 
-def test_list_issues_calls_gh_with_expected_arguments() -> None:
+def test_list_issues_fetches_all_open_and_recent_closed() -> None:
     fake_run = _fake_run([])
 
     list_issues("nosetech/project-a", run=fake_run)
 
-    [cmd] = fake_run.calls  # type: ignore[attr-defined]
-    assert cmd == [
-        "gh",
-        "issue",
-        "list",
-        "--repo",
-        "nosetech/project-a",
-        "--state",
-        "all",
-        "--json",
-        "number,title,labels,comments,updatedAt,state,body,createdAt,milestone",
-        "--limit",
-        "100",
+    fields = "number,title,labels,comments,updatedAt,state,body,createdAt,milestone"
+    base = ["gh", "issue", "list", "--repo", "nosetech/project-a"]
+    assert fake_run.calls == [  # type: ignore[attr-defined]
+        [*base, "--state", "open", "--json", fields, "--limit", "1000"],
+        [*base, "--state", "closed", "--json", fields, "--limit", "100"],
     ]
+
+
+def _raw_issue(number: int, state: str = "OPEN") -> dict:
+    return {
+        "number": number,
+        "title": f"t{number}",
+        "labels": [],
+        "comments": [],
+        "updatedAt": "2026-08-03T05:27:16Z",
+        "state": state,
+    }
+
+
+def _fake_run_by_state(by_state: dict[str, object]) -> object:
+    """`--state`の値ごとに応答（issue配列、または送出する例外）を返すフェイク。"""
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        response = by_state[cmd[cmd.index("--state") + 1]]
+        if isinstance(response, Exception):
+            raise response
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout=json.dumps(response), stderr=""
+        )
+
+    run.calls = calls  # type: ignore[attr-defined]
+    return run
+
+
+def test_list_issues_merges_open_and_closed_without_duplicates() -> None:
+    # 取得の合間にクローズされたissueは両方に現れうる。先に取得したOpen側を採用する。
+    fake_run = _fake_run_by_state(
+        {
+            "open": [_raw_issue(3), _raw_issue(2)],
+            "closed": [_raw_issue(2, "CLOSED"), _raw_issue(1, "CLOSED")],
+        }
+    )
+
+    result = list_issues("nosetech/project-a", run=fake_run)
+
+    assert [(i.number, i.state) for i in result] == [(3, "OPEN"), (2, "OPEN"), (1, "CLOSED")]
+
+
+def test_list_issues_propagates_failure_without_partial_result() -> None:
+    fake_run = _fake_run_by_state(
+        {"open": [_raw_issue(1)], "closed": subprocess.CalledProcessError(1, "gh")}
+    )
+
+    try:
+        list_issues("nosetech/project-a", run=fake_run)
+        raise AssertionError("expected CalledProcessError")
+    except subprocess.CalledProcessError:
+        pass
+
+
+def test_list_issues_warns_when_open_limit_reached(caplog) -> None:  # type: ignore[no-untyped-def]
+    from orchestrator import github_client
+
+    fake_run = _fake_run_by_state({"open": [_raw_issue(n) for n in range(1, 4)], "closed": []})
+    original = github_client.POLL_OPEN_ISSUE_LIMIT
+    github_client.POLL_OPEN_ISSUE_LIMIT = 3
+    try:
+        with caplog.at_level("WARNING", logger="orchestrator.github_client"):
+            result = list_issues("nosetech/project-a", run=fake_run)
+    finally:
+        github_client.POLL_OPEN_ISSUE_LIMIT = original
+
+    assert len(result) == 3
+    assert "取得上限" in caplog.text
 
 
 def test_list_issues_returns_empty_list_when_no_issues() -> None:
@@ -493,3 +557,246 @@ def test_update_issue_meta_skips_gh_when_nothing_to_change() -> None:
     run = _fake_run_raw("")
     update_issue_meta("o/r", 5, run=run)
     assert run.calls == []  # type: ignore[attr-defined]
+
+
+# --- 状態タブ単位のページ取得（issue #352） ---
+
+
+def _gql_node(number: int, **overrides: object) -> dict:
+    node = {
+        "number": number,
+        "title": f"t{number}",
+        "state": "OPEN",
+        "body": "本文",
+        "createdAt": "2026-08-01T00:00:00Z",
+        "updatedAt": "2026-08-03T00:00:00Z",
+        "labels": {"nodes": [{"name": "status:todo"}, {"name": "bug"}]},
+        "milestone": {"title": "v1.0"},
+        "comments": {"totalCount": 3, "nodes": [{"body": "最新"}]},
+    }
+    node.update(overrides)
+    return node
+
+
+def _gql_response(
+    nodes: list[dict],
+    *,
+    has_next: bool = False,
+    end_cursor: str | None = "CUR",
+    inbox: list[dict] | None = None,
+) -> dict:
+    data: dict = {
+        "page": {
+            "pageInfo": {"hasNextPage": has_next, "endCursor": end_cursor},
+            "nodes": nodes,
+        }
+    }
+    for i in range(8):
+        data[f"c{i}"] = {"issueCount": i * 10}
+    if inbox is not None:
+        data["inbox"] = {"nodes": inbox}
+    return {"data": data}
+
+
+def _gql_args(cmd: list[str]) -> dict[str, str]:
+    """`gh api graphql -f name=value ...`の引数を辞書にする。"""
+    args: dict[str, str] = {}
+    for i, token in enumerate(cmd):
+        if token == "-f":
+            name, _, value = cmd[i + 1].partition("=")
+            args[name] = value
+    return args
+
+
+def test_issue_filter_query_for_status_label() -> None:
+    assert issue_filter_query("o/r", "status:todo") == 'repo:o/r is:issue label:"status:todo"'
+
+
+def test_issue_filter_query_untagged_excludes_all_status_labels_and_inbox() -> None:
+    query = issue_filter_query("o/r", "untagged")
+    assert "is:open" in query
+    for label in (
+        "status:todo",
+        "status:in-progress",
+        "needs-human-decision",
+        "status:in-review",
+        "status:closed",
+        "inbox",
+    ):
+        assert f'-label:"{label}"' in query
+
+
+def test_issue_filter_query_closed_includes_unlabeled_closed() -> None:
+    query = issue_filter_query("o/r", "status:closed")
+    assert "is:closed" in query
+    assert '-label:"status:closed"' not in query
+    assert '-label:"status:todo"' in query
+    assert '-label:"inbox"' in query
+
+
+def test_issue_filter_query_open_and_all() -> None:
+    assert issue_filter_query("o/r", "open") == (
+        'repo:o/r is:issue is:open -label:"status:closed" -label:"inbox"'
+    )
+    assert issue_filter_query("o/r", "all") == 'repo:o/r is:issue -label:"inbox"'
+
+
+def test_list_issue_page_converts_nodes_like_issue_list() -> None:
+    fake_run = _fake_run_raw(_gql_response([_gql_node(5)], inbox=[]))
+
+    page = list_issue_page("o/r", status="status:todo", run=fake_run)
+
+    assert page.issues == [
+        IssueSummary(
+            repo="o/r",
+            number=5,
+            title="t5",
+            labels=["status:todo", "bug"],
+            comments=[{"body": "最新"}],
+            updated_at="2026-08-03T00:00:00Z",
+            state="OPEN",
+            body="本文",
+            created_at="2026-08-01T00:00:00Z",
+            milestone="v1.0",
+            comments_count=3,
+        )
+    ]
+
+
+def test_list_issue_page_handles_missing_milestone_and_empty_body() -> None:
+    node = _gql_node(
+        6, milestone=None, body=None, comments={"totalCount": 0, "nodes": []}, labels={"nodes": []}
+    )
+    fake_run = _fake_run_raw(_gql_response([node], inbox=[]))
+
+    [issue] = list_issue_page("o/r", status="status:todo", run=fake_run).issues
+
+    assert issue.milestone is None
+    assert issue.body == ""
+    assert issue.labels == []
+    assert issue.comments == []
+    assert issue.comments_count == 0
+
+
+def test_list_issue_page_builds_search_query_with_sort_and_limit() -> None:
+    fake_run = _fake_run_raw(_gql_response([], inbox=[]))
+
+    list_issue_page("o/r", status="status:in-review", sort="asc", run=fake_run)
+
+    [cmd] = fake_run.calls  # type: ignore[attr-defined]
+    assert cmd[:3] == ["gh", "api", "graphql"]
+    args = _gql_args(cmd)
+    assert args["q"] == 'repo:o/r is:issue label:"status:in-review" sort:updated-asc'
+    assert "first: 50" in args["query"]
+    assert "cursor" not in args
+
+
+def test_list_issue_page_caps_limit_to_50() -> None:
+    fake_run = _fake_run_raw(_gql_response([], inbox=[]))
+
+    list_issue_page("o/r", status="status:todo", limit=200, run=fake_run)
+
+    query = _gql_args(fake_run.calls[0])["query"]  # type: ignore[attr-defined]
+    assert "first: 50," in query
+    assert "first: 200" not in query
+
+
+def test_list_issue_page_returns_counts_for_every_filter() -> None:
+    fake_run = _fake_run_raw(_gql_response([], inbox=[]))
+
+    page = list_issue_page("o/r", status="status:todo", run=fake_run)
+
+    assert page.counts == {
+        "status:todo": 0,
+        "status:in-progress": 10,
+        "needs-human-decision": 20,
+        "status:in-review": 30,
+        "untagged": 40,
+        "status:closed": 50,
+        "open": 60,
+        "all": 70,
+    }
+    args = _gql_args(fake_run.calls[0])  # type: ignore[attr-defined]
+    assert args["c0"] == issue_filter_query("o/r", "status:todo")
+    assert args["c5"] == issue_filter_query("o/r", "status:closed")
+
+
+def test_list_issue_page_has_more_with_next_cursor() -> None:
+    nodes = [_gql_node(n) for n in range(100, 50, -1)]
+    fake_run = _fake_run_raw(_gql_response(nodes, has_next=True, end_cursor="NEXT", inbox=[]))
+
+    page = list_issue_page("o/r", status="status:closed", run=fake_run)
+
+    assert len(page.issues) == 50
+    assert page.has_more is True
+    assert page.next_cursor == "NEXT"
+
+
+def test_list_issue_page_exactly_50_without_more() -> None:
+    nodes = [_gql_node(n) for n in range(50, 0, -1)]
+    fake_run = _fake_run_raw(_gql_response(nodes, has_next=False, end_cursor="END", inbox=[]))
+
+    page = list_issue_page("o/r", status="status:closed", run=fake_run)
+
+    assert len(page.issues) == 50
+    assert page.has_more is False
+    assert page.next_cursor is None
+
+
+def test_list_issue_page_empty() -> None:
+    fake_run = _fake_run_raw(_gql_response([], end_cursor=None, inbox=[]))
+
+    page = list_issue_page("o/r", status="needs-human-decision", run=fake_run)
+
+    assert page.issues == []
+    assert page.has_more is False
+    assert page.next_cursor is None
+
+
+def test_list_issue_page_with_cursor_skips_inbox() -> None:
+    fake_run = _fake_run_raw(_gql_response([_gql_node(1)]))
+
+    page = list_issue_page("o/r", status="status:closed", cursor="NEXT", run=fake_run)
+
+    args = _gql_args(fake_run.calls[0])  # type: ignore[attr-defined]
+    assert args["cursor"] == "NEXT"
+    assert "inbox" not in args
+    assert page.inbox is None
+
+
+def test_list_issue_page_first_page_includes_inbox_candidates() -> None:
+    inbox_node = _gql_node(9, labels={"nodes": [{"name": "inbox"}]})
+    fake_run = _fake_run_raw(_gql_response([], inbox=[inbox_node]))
+
+    page = list_issue_page("o/r", status="status:todo", run=fake_run)
+
+    assert [i.number for i in page.inbox or []] == [9]
+    args = _gql_args(fake_run.calls[0])  # type: ignore[attr-defined]
+    assert args["inbox"] == 'repo:o/r is:issue is:open label:"inbox"'
+
+
+def test_list_issue_page_can_skip_inbox_on_first_page() -> None:
+    fake_run = _fake_run_raw(_gql_response([]))
+
+    page = list_issue_page("o/r", status="status:todo", include_inbox=False, run=fake_run)
+
+    assert "inbox" not in _gql_args(fake_run.calls[0])  # type: ignore[attr-defined]
+    assert page.inbox is None
+
+
+def test_list_issue_page_raises_on_graphql_errors() -> None:
+    fake_run = _fake_run_raw({"errors": [{"message": "boom"}], "data": None})
+
+    try:
+        list_issue_page("o/r", status="status:todo", run=fake_run)
+        raise AssertionError("expected CalledProcessError")
+    except subprocess.CalledProcessError:
+        pass
+
+
+def test_list_issue_page_rejects_unknown_status() -> None:
+    try:
+        list_issue_page("o/r", status="bogus", run=_fake_run_raw({}))
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass

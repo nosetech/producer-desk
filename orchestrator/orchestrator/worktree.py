@@ -20,6 +20,8 @@ import logging
 import subprocess
 from collections.abc import Callable
 
+from orchestrator.process_errors import format_process_error
+
 RunFn = Callable[..., subprocess.CompletedProcess[str]]
 SyncWorktreeFn = Callable[[str, str], None]
 
@@ -56,7 +58,7 @@ def sync_worktree_after_branch_delete(
             "worktree %s の %s fetchに失敗したため、以降の同期処理をスキップします: %s",
             worktree_path,
             BASE_REMOTE_REF,
-            e,
+            format_process_error(e),
         )
         return
 
@@ -72,7 +74,7 @@ def sync_worktree_after_branch_delete(
             "worktree %s の %s への切り替えに失敗したため、以降の同期処理をスキップします: %s",
             worktree_path,
             BASE_REMOTE_REF,
-            e,
+            format_process_error(e),
         )
         return
 
