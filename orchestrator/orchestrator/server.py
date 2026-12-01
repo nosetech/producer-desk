@@ -153,6 +153,7 @@ from orchestrator.plan_jobs import (
 )
 from orchestrator.polling import ListIssuesFn, fetch_project_issues, now_iso, poll_once
 from orchestrator.polling_health import PollingHealth
+from orchestrator.process_errors import format_process_error
 from orchestrator.prompts import (
     USER_NAME_SPEC,
     PromptSpec,
@@ -471,7 +472,9 @@ def _make_handler(
                     is_dispatch_active=dispatch_queue.is_active,
                 )
             except subprocess.CalledProcessError as e:
-                logger.warning("instruct成功後のstate再取得に失敗しました: %s", e)
+                logger.warning(
+                    "instruct成功後のstate再取得に失敗しました: %s", format_process_error(e)
+                )
                 return False
             store.set(state)
             return True
@@ -557,7 +560,12 @@ def _make_handler(
             try:
                 detail = get_issue_detail(repo, issue_number)
             except subprocess.CalledProcessError as e:
-                logger.warning("issueの詳細取得に失敗しました (%s#%s): %s", repo, issue_number, e)
+                logger.warning(
+                    "issueの詳細取得に失敗しました (%s#%s): %s",
+                    repo,
+                    issue_number,
+                    format_process_error(e),
+                )
                 self._send_json(502, {"error": f"{repo}#{issue_number} を取得できませんでした"})
                 return
             self._send_json(200, detail)
@@ -571,7 +579,11 @@ def _make_handler(
             try:
                 return list_open_milestones(repo)
             except subprocess.CalledProcessError as e:
-                logger.warning("オープン中マイルストーンの取得に失敗しました (%s): %s", repo, e)
+                logger.warning(
+                    "オープン中マイルストーンの取得に失敗しました (%s): %s",
+                    repo,
+                    format_process_error(e),
+                )
                 return None
 
         def _repo_labels(self, repo: str) -> list[str] | None:
@@ -579,7 +591,9 @@ def _make_handler(
             try:
                 return list_repo_labels(repo)
             except subprocess.CalledProcessError as e:
-                logger.warning("ラベル一覧の取得に失敗しました (%s): %s", repo, e)
+                logger.warning(
+                    "ラベル一覧の取得に失敗しました (%s): %s", repo, format_process_error(e)
+                )
                 return None
 
         def _handle_list_issues(self, repo: str, query: dict[str, list[str]]) -> None:
@@ -630,7 +644,9 @@ def _make_handler(
                     include_inbox=with_meta,
                 )
             except subprocess.CalledProcessError as e:
-                logger.warning("issue一覧の取得に失敗しました (%s): %s", repo, e)
+                logger.warning(
+                    "issue一覧の取得に失敗しました (%s): %s", repo, format_process_error(e)
+                )
                 self._send_json(502, {"error": f"{repo} のissue一覧を取得できませんでした"})
                 return
             # 検索は更新日時順に並べて返すため、整形時に並べ替えない（ページの順序を保つ）。
@@ -706,7 +722,9 @@ def _make_handler(
                     list_linked_prs=list_linked_prs,
                 )
             except subprocess.CalledProcessError as e:
-                logger.warning("プロジェクト再取得に失敗しました (%s): %s", repo, e)
+                logger.warning(
+                    "プロジェクト再取得に失敗しました (%s): %s", repo, format_process_error(e)
+                )
                 self._send_json(502, {"error": f"{repo} の情報を再取得できませんでした"})
                 return
             fetched_at = now_iso()
@@ -1185,6 +1203,7 @@ def _make_handler(
                         self._send_json(502, {"error": str(e)})
                         return
                     except subprocess.CalledProcessError as e:
+                        logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
                         self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
                         return
                 finally:
@@ -1215,7 +1234,12 @@ def _make_handler(
             except IssueNotFoundError as e:
                 self._send_json(404, {"error": str(e)})
             except subprocess.CalledProcessError as e:
-                logger.warning("issueの取得に失敗しました (%s#%s): %s", repo, issue_number, e)
+                logger.warning(
+                    "issueの取得に失敗しました (%s#%s): %s",
+                    repo,
+                    issue_number,
+                    format_process_error(e),
+                )
                 self._send_json(502, {"error": f"{repo}#{issue_number} を取得できませんでした"})
             return None
 
@@ -1278,6 +1302,7 @@ def _make_handler(
                     self._send_json(400, {"error": str(e)})
                     return
                 except subprocess.CalledProcessError as e:
+                    logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
                     self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
                     return
                 finally:
@@ -1329,6 +1354,7 @@ def _make_handler(
                     self._send_json(409, {"error": str(e)})
                     return
                 except subprocess.CalledProcessError as e:
+                    logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
                     self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
                     return
                 finally:
@@ -1373,6 +1399,7 @@ def _make_handler(
                     self._send_json(409, {"error": str(e)})
                     return
                 except subprocess.CalledProcessError as e:
+                    logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
                     self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
                     return
                 finally:
@@ -1559,6 +1586,7 @@ def _make_handler(
                 self._send_json(400, {"error": str(e)})
                 return
             except subprocess.CalledProcessError as e:
+                logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
                 self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
                 return
             self._refresh_store()
@@ -1582,6 +1610,7 @@ def _make_handler(
                 self._send_json(400, {"error": str(e)})
                 return
             except subprocess.CalledProcessError as e:
+                logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
                 self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
                 return
             result = apply_meta(
@@ -1616,6 +1645,7 @@ def _make_handler(
                 self._send_json(400, {"error": str(e)})
                 return
             except subprocess.CalledProcessError as e:
+                logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
                 self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
                 return
             self._refresh_store()
@@ -1637,6 +1667,7 @@ def _make_handler(
                 self._send_json(409, {"error": str(e)})
                 return
             except subprocess.CalledProcessError as e:
+                logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
                 self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
                 return
             self._refresh_store()
@@ -1697,6 +1728,7 @@ def _make_handler(
                     self._send_json(400, {"error": str(e)})
                     return
                 except subprocess.CalledProcessError as e:
+                    logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
                     self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
                     return
                 finally:

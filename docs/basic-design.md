@@ -649,6 +649,7 @@ AI計画ジョブ（issue #299）が`succeeded`または`failed`になった時�
 - 連続3回失敗、または最終成功からポーリング間隔の3倍（下限15分）以上経過（停滞）した場合、Slackに1回だけ通知する。同一障害中は再通知せず、復旧時に復旧通知を1回送る
 - 停滞はポーリングスレッドとは別の監視スレッドが60秒ごとに評価するため、ポーリングが完全に止まっても検知できる
 - `GET /api/health` が `polling.{last_success_at, consecutive_failures, last_error, seconds_since_last_success, stalled}` を返す
+- `gh`等の外部コマンドが失敗した場合（`CalledProcessError`/`TimeoutExpired`）、`orchestrator.log`にトレースバックとは別にコマンド・終了コード・`stderr`/`stdout`（各2000文字で切り詰め、トークン類はマスク）を「外部コマンドの失敗詳細」として出力する。`last_error`（Slack通知の「最終エラー」にも載る）にも同じ情報を各500文字までに切り詰めて含める（issue #354、`orchestrator/process_errors.py`）
 
 ### 5-3. ダッシュボードからの指示出し操作の内部処理フロー
 
