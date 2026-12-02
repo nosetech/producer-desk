@@ -1,8 +1,10 @@
 #!/bin/bash
 # 旧バージョンの展開先ディレクトリから、tarballに含まれないユーザー固有の
 # 状態ファイル（config/projects.yaml・config/usage.db・config/sessions.json・
-# .env・logs/）を新バージョンの展開先ディレクトリ（このスクリプトが置かれている
-# scripts/の1階層上）へ引き継ぐマイグレーションツール（issue #155）。
+# config/snippets.yaml・config/prompts.yaml・config/execution_overrides.json・
+# config/litellm_config.yaml・.env・logs/）を新バージョンの展開先ディレクトリ
+# （このスクリプトが置かれているscripts/の1階層上）へ引き継ぐマイグレーション
+# ツール（issue #155、issue #358で定型文等を追加）。
 #
 # 使い方:
 #   cd <新バージョンの展開先ディレクトリ>
@@ -40,7 +42,21 @@
 #                          コピー後に新バージョンのorchestratorが初回接続時に
 #                          自動で引き上げるため、それが非破壊的な変更である限り
 #                          コピー可能とする（issue #86でversion 1→2を対応）
+#   config/snippets.yaml   ダッシュボードで管理する定型文（issue #323）。
+#                          projects.yamlと同様にPyYAMLでパース可能か検証する
+#   config/prompts.yaml    ダッシュボードで編集したプロンプトの上書き分
+#                          （issue #149）。projects.yamlと同様に検証する
+#   config/execution_overrides.json
+#                          issueごとの実行手段の都度上書き指定（issue #176）。
+#                          sessions.jsonと同様にJSONとして検証する
+#   config/litellm_config.yaml
+#                          LiteLLM Proxyの設定（利用者がexampleから作成）。
+#                          projects.yamlと同様に検証する
 #   .env                    ユーザー設定（SLACK_WEBHOOK_URL等）
+#
+# config/plan_jobs.json（AI計画ジョブ、issue #299）は、承認または破棄されるまでの
+# 一時データのため対象外とする（未承認の計画は旧バージョンで承認・破棄してから
+# 移行する。docs/basic-design.md「バージョンアップ時のユーザー状態ファイル移行」参照）。
 #   logs/                   Agent Runner実行ログ等（--with-logs指定時のみ）
 #
 # ファイル移行の後に、新バージョンの config/projects.yaml に載っている全リポジトリへ、
@@ -163,34 +179,49 @@ copy_file() {
     log "コピー完了: ${label} -> ${dst}"
 }
 
-# --- config/projects.yaml ---
-PROJECTS_SRC="${OLD_ROOT}/config/projects.yaml"
-PROJECTS_DST="${NEW_ROOT}/config/projects.yaml"
-if [ -f "${PROJECTS_SRC}" ]; then
+# 移行元のYAMLファイルがPyYAMLでパース可能か検証する（移行元に無ければ何もしない）。
+# python3にPyYAMLが無い環境では検証をスキップする旨を表示して通す。不正な場合は
+# 移行を中止する。
+validate_yaml() {
+    local src="$1"
+    local label="$2"
+    [ -f "${src}" ] || return 0
     if command -v python3 >/dev/null 2>&1 && python3 -c "import yaml" >/dev/null 2>&1; then
-        if ! python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding='utf-8'))" "${PROJECTS_SRC}"; then
-            err "config/projects.yaml のYAML検証に失敗しました。移行を中止します: ${PROJECTS_SRC}"
+        if ! python3 -c "import sys, yaml; yaml.safe_load(open(sys.argv[1], encoding='utf-8'))" "${src}"; then
+            err "${label} のYAML検証に失敗しました。移行を中止します: ${src}"
             exit 1
         fi
     else
-        log "警告: python3のPyYAMLが見つからないため config/projects.yaml の検証をスキップします"
+        log "警告: python3のPyYAMLが見つからないため ${label} の検証をスキップします"
     fi
-fi
+}
+
+# 移行元のJSONファイルがパース可能か検証する（移行元に無ければ何もしない）。
+# python3標準ライブラリのみ使用し、python3が無い・不正な場合は移行を中止する。
+validate_json() {
+    local src="$1"
+    local label="$2"
+    [ -f "${src}" ] || return 0
+    if ! command -v python3 >/dev/null 2>&1; then
+        err "python3が見つかりません。${label}の検証にはpython3が必要です"
+        exit 1
+    fi
+    if ! python3 -c "import json, sys; json.load(open(sys.argv[1], encoding='utf-8'))" "${src}"; then
+        err "${label} のJSON検証に失敗しました。移行を中止します: ${src}"
+        exit 1
+    fi
+}
+
+# --- config/projects.yaml ---
+PROJECTS_SRC="${OLD_ROOT}/config/projects.yaml"
+PROJECTS_DST="${NEW_ROOT}/config/projects.yaml"
+validate_yaml "${PROJECTS_SRC}" "config/projects.yaml"
 copy_file "${PROJECTS_SRC}" "${PROJECTS_DST}" "config/projects.yaml"
 
 # --- config/sessions.json ---
 SESSIONS_SRC="${OLD_ROOT}/config/sessions.json"
 SESSIONS_DST="${NEW_ROOT}/config/sessions.json"
-if [ -f "${SESSIONS_SRC}" ]; then
-    if ! command -v python3 >/dev/null 2>&1; then
-        err "python3が見つかりません。config/sessions.jsonの検証にはpython3が必要です"
-        exit 1
-    fi
-    if ! python3 -c "import json, sys; json.load(open(sys.argv[1], encoding='utf-8'))" "${SESSIONS_SRC}"; then
-        err "config/sessions.json のJSON検証に失敗しました。移行を中止します: ${SESSIONS_SRC}"
-        exit 1
-    fi
-fi
+validate_json "${SESSIONS_SRC}" "config/sessions.json"
 copy_file "${SESSIONS_SRC}" "${SESSIONS_DST}" "config/sessions.json"
 
 # --- config/usage.db ---
@@ -243,6 +274,17 @@ fi
 
 # --- .env ---
 copy_file "${OLD_ROOT}/.env" "${NEW_ROOT}/.env" ".env"
+
+# --- ダッシュボード等で作成・編集されるconfig/配下の状態ファイル（issue #358） ---
+# 定型文（issue #323）・プロンプト上書き（issue #149）・LiteLLM Proxy設定はYAML、
+# issueごとの実行手段の都度上書き（issue #176）はJSONとして検証してからコピーする。
+for name in snippets.yaml prompts.yaml litellm_config.yaml; do
+    validate_yaml "${OLD_ROOT}/config/${name}" "config/${name}"
+    copy_file "${OLD_ROOT}/config/${name}" "${NEW_ROOT}/config/${name}" "config/${name}"
+done
+validate_json "${OLD_ROOT}/config/execution_overrides.json" "config/execution_overrides.json"
+copy_file "${OLD_ROOT}/config/execution_overrides.json" \
+    "${NEW_ROOT}/config/execution_overrides.json" "config/execution_overrides.json"
 
 # --- logs/ ---
 if [ "${WITH_LOGS}" -eq 1 ]; then
@@ -318,7 +360,7 @@ else
     done
 fi
 
-log "移行が完了しました。${NEW_ROOT} で ./bin/start.sh を実行し、ダッシュボードでプロジェクト・利用量履歴が引き継がれていることを確認してください。"
+log "移行が完了しました。${NEW_ROOT} で ./bin/start.sh を実行し、ダッシュボードでプロジェクト・利用量履歴・定型文が引き継がれていることを確認してください。"
 
 if [ -n "${LABEL_WARNING}" ] || [ "${#LABEL_FAILED_REPOS[@]}" -gt 0 ]; then
     err "警告: inbox用ラベルの作成が完了していません（ファイルの移行自体は成功しています）。"

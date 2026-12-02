@@ -2,7 +2,9 @@
 
 配布パッケージのバージョンアップ時に、旧展開先ディレクトリのユーザー固有
 状態ファイル（config/projects.yaml・config/usage.db・config/sessions.json・
-.env・logs/）を新展開先ディレクトリへ引き継ぐマイグレーションツール（issue #155）。
+config/snippets.yaml・config/prompts.yaml・config/execution_overrides.json・
+config/litellm_config.yaml・.env・logs/）を新展開先ディレクトリへ引き継ぐ
+マイグレーションツール（issue #155、issue #358で定型文等を追加）。
 純粋なbashスクリプトのため専用のテストフレームワークは持ち込まず、
 subprocessで実際に実行してファイルシステム上の結果を検証する。
 """
@@ -19,6 +21,15 @@ import pytest
 MIGRATE_SCRIPT = Path(__file__).resolve().parents[2] / "dist" / "scripts" / "migrate.sh"
 
 
+# issue #358: ダッシュボード等で作成・編集されるconfig/配下の状態ファイル。
+EXTRA_STATE_FILES = {
+    "snippets.yaml": "snippets:\n  - id: s1\n    label: 確認\n    body: 確認してください\n",
+    "prompts.yaml": "prompts:\n  status_instruction: カスタム指示\n",
+    "litellm_config.yaml": "model_list:\n  - model_name: local\n",
+    "execution_overrides.json": '{"nosetech/project-a#1": "claude_code"}',
+}
+
+
 def _make_old_root(tmp_path: Path) -> Path:
     old_root = tmp_path / "old-producer-desk"
     (old_root / "config").mkdir(parents=True)
@@ -32,6 +43,8 @@ def _make_old_root(tmp_path: Path) -> Path:
     (old_root / ".env").write_text(
         "SLACK_WEBHOOK_URL=https://hooks.slack.com/x\n", encoding="utf-8"
     )
+    for name, content in EXTRA_STATE_FILES.items():
+        (old_root / "config" / name).write_text(content, encoding="utf-8")
 
     db_path = old_root / "config" / "usage.db"
     with sqlite3.connect(db_path) as conn:
@@ -209,7 +222,14 @@ def test_migrate_rejects_same_source_and_destination(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "missing", ["config/projects.yaml", "config/sessions.json", ".env", "config/usage.db"]
+    "missing",
+    [
+        "config/projects.yaml",
+        "config/sessions.json",
+        ".env",
+        "config/usage.db",
+        *(f"config/{name}" for name in EXTRA_STATE_FILES),
+    ],
 )
 def test_migrate_skips_files_missing_from_old_root(tmp_path: Path, missing: str) -> None:
     old_root = _make_old_root(tmp_path)
@@ -220,6 +240,83 @@ def test_migrate_skips_files_missing_from_old_root(tmp_path: Path, missing: str)
 
     assert result.returncode == 0, result.stderr
     assert not (new_root / missing).exists()
+
+
+@pytest.mark.parametrize("name", list(EXTRA_STATE_FILES))
+def test_migrate_copies_dashboard_state_files(tmp_path: Path, name: str) -> None:
+    # issue #358: 定型文等のconfig/配下の状態ファイルも引き継ぐ。
+    old_root = _make_old_root(tmp_path)
+    new_root = _make_new_root(tmp_path)
+
+    result = _run_migrate(new_root, str(old_root))
+
+    assert result.returncode == 0, result.stderr
+    assert (new_root / "config" / name).read_text(encoding="utf-8") == EXTRA_STATE_FILES[name]
+
+
+@pytest.mark.parametrize("name", list(EXTRA_STATE_FILES))
+def test_migrate_skips_existing_dashboard_state_file_without_force(
+    tmp_path: Path, name: str
+) -> None:
+    old_root = _make_old_root(tmp_path)
+    new_root = _make_new_root(tmp_path)
+    (new_root / "config" / name).write_text("existing\n", encoding="utf-8")
+
+    result = _run_migrate(new_root, str(old_root))
+
+    assert result.returncode == 0, result.stderr
+    assert (new_root / "config" / name).read_text(encoding="utf-8") == "existing\n"
+    assert not list((new_root / "config").glob(f"{name}.bak-*"))
+
+
+@pytest.mark.parametrize("name", list(EXTRA_STATE_FILES))
+def test_migrate_force_backs_up_existing_dashboard_state_file(tmp_path: Path, name: str) -> None:
+    old_root = _make_old_root(tmp_path)
+    new_root = _make_new_root(tmp_path)
+    (new_root / "config" / name).write_text("existing\n", encoding="utf-8")
+
+    result = _run_migrate(new_root, str(old_root), "--force")
+
+    assert result.returncode == 0, result.stderr
+    assert (new_root / "config" / name).read_text(encoding="utf-8") == EXTRA_STATE_FILES[name]
+    backups = list((new_root / "config").glob(f"{name}.bak-*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == "existing\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "broken"),
+    [
+        ("snippets.yaml", "snippets: [unclosed\n"),
+        ("prompts.yaml", "prompts: [unclosed\n"),
+        ("litellm_config.yaml", "model_list: [unclosed\n"),
+        ("execution_overrides.json", "{not valid json"),
+    ],
+)
+def test_migrate_rejects_invalid_dashboard_state_file(
+    tmp_path: Path, name: str, broken: str
+) -> None:
+    old_root = _make_old_root(tmp_path)
+    (old_root / "config" / name).write_text(broken, encoding="utf-8")
+    new_root = _make_new_root(tmp_path)
+
+    result = _run_migrate(new_root, str(old_root))
+
+    assert result.returncode != 0
+    assert not (new_root / "config" / name).exists()
+    assert f"config/{name}" in result.stderr
+
+
+def test_migrate_does_not_copy_plan_jobs(tmp_path: Path) -> None:
+    # 未承認の計画ジョブ（issue #299）は一時データのため引き継がない。
+    old_root = _make_old_root(tmp_path)
+    (old_root / "config" / "plan_jobs.json").write_text("[]", encoding="utf-8")
+    new_root = _make_new_root(tmp_path)
+
+    result = _run_migrate(new_root, str(old_root))
+
+    assert result.returncode == 0, result.stderr
+    assert not (new_root / "config" / "plan_jobs.json").exists()
 
 
 # issue #288: 移行後、projects.yamlの全リポジトリへinbox用ラベル（不足分のみ）を作成する。
