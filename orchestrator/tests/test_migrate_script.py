@@ -23,7 +23,9 @@ MIGRATE_SCRIPT = Path(__file__).resolve().parents[2] / "dist" / "scripts" / "mig
 
 # issue #358: ダッシュボード等で作成・編集されるconfig/配下の状態ファイル。
 EXTRA_STATE_FILES = {
-    "snippets.yaml": "snippets:\n  - id: s1\n    label: 確認\n    body: 確認してください\n",
+    "snippets.yaml": (
+        "snippets:\n  - id: 0123456789ab\n    title: 確認\n    body: 確認してください\n"
+    ),
     "prompts.yaml": "prompts:\n  status_instruction: カスタム指示\n",
     "litellm_config.yaml": "model_list:\n  - model_name: local\n",
     "execution_overrides.json": '{"nosetech/project-a#1": "claude_code"}',
@@ -305,6 +307,9 @@ def test_migrate_rejects_invalid_dashboard_state_file(
     assert result.returncode != 0
     assert not (new_root / "config" / name).exists()
     assert f"config/{name}" in result.stderr
+    # 検証はコピー前にまとめて行うため、他のファイルも一切コピーされない。
+    assert not (new_root / "config" / "projects.yaml").exists()
+    assert not (new_root / ".env").exists()
 
 
 def test_migrate_does_not_copy_plan_jobs(tmp_path: Path) -> None:

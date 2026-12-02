@@ -53,11 +53,11 @@
 #                          LiteLLM Proxyの設定（利用者がexampleから作成）。
 #                          projects.yamlと同様に検証する
 #   .env                    ユーザー設定（SLACK_WEBHOOK_URL等）
+#   logs/                   Agent Runner実行ログ等（--with-logs指定時のみ）
 #
 # config/plan_jobs.json（AI計画ジョブ、issue #299）は、承認または破棄されるまでの
 # 一時データのため対象外とする（未承認の計画は旧バージョンで承認・破棄してから
 # 移行する。docs/basic-design.md「バージョンアップ時のユーザー状態ファイル移行」参照）。
-#   logs/                   Agent Runner実行ログ等（--with-logs指定時のみ）
 #
 # ファイル移行の後に、新バージョンの config/projects.yaml に載っている全リポジトリへ、
 # inbox機能（issue #288）が使うラベル（inbox / bug / enhancement / other）のうち
@@ -212,16 +212,31 @@ validate_json() {
     fi
 }
 
+# ダッシュボード等で作成・編集されるconfig/配下の状態ファイル（issue #358）。
+# 定型文（issue #323）・プロンプト上書き（issue #149）・LiteLLM Proxy設定はYAML、
+# issueごとの実行手段の都度上書き（issue #176）はJSON。
+EXTRA_YAML_FILES=(snippets.yaml prompts.yaml litellm_config.yaml)
+EXTRA_JSON_FILES=(execution_overrides.json)
+
+# YAML/JSONの検証はコピーより前にまとめて行い、1つでも不正なら何もコピーせずに
+# 中止する（途中まで移行された状態で止まらないようにするため）。
+validate_yaml "${OLD_ROOT}/config/projects.yaml" "config/projects.yaml"
+validate_json "${OLD_ROOT}/config/sessions.json" "config/sessions.json"
+for name in "${EXTRA_YAML_FILES[@]}"; do
+    validate_yaml "${OLD_ROOT}/config/${name}" "config/${name}"
+done
+for name in "${EXTRA_JSON_FILES[@]}"; do
+    validate_json "${OLD_ROOT}/config/${name}" "config/${name}"
+done
+
 # --- config/projects.yaml ---
 PROJECTS_SRC="${OLD_ROOT}/config/projects.yaml"
 PROJECTS_DST="${NEW_ROOT}/config/projects.yaml"
-validate_yaml "${PROJECTS_SRC}" "config/projects.yaml"
 copy_file "${PROJECTS_SRC}" "${PROJECTS_DST}" "config/projects.yaml"
 
 # --- config/sessions.json ---
 SESSIONS_SRC="${OLD_ROOT}/config/sessions.json"
 SESSIONS_DST="${NEW_ROOT}/config/sessions.json"
-validate_json "${SESSIONS_SRC}" "config/sessions.json"
 copy_file "${SESSIONS_SRC}" "${SESSIONS_DST}" "config/sessions.json"
 
 # --- config/usage.db ---
@@ -276,15 +291,10 @@ fi
 copy_file "${OLD_ROOT}/.env" "${NEW_ROOT}/.env" ".env"
 
 # --- ダッシュボード等で作成・編集されるconfig/配下の状態ファイル（issue #358） ---
-# 定型文（issue #323）・プロンプト上書き（issue #149）・LiteLLM Proxy設定はYAML、
-# issueごとの実行手段の都度上書き（issue #176）はJSONとして検証してからコピーする。
-for name in snippets.yaml prompts.yaml litellm_config.yaml; do
-    validate_yaml "${OLD_ROOT}/config/${name}" "config/${name}"
+# 検証は冒頭でまとめて実施済み。
+for name in "${EXTRA_YAML_FILES[@]}" "${EXTRA_JSON_FILES[@]}"; do
     copy_file "${OLD_ROOT}/config/${name}" "${NEW_ROOT}/config/${name}" "config/${name}"
 done
-validate_json "${OLD_ROOT}/config/execution_overrides.json" "config/execution_overrides.json"
-copy_file "${OLD_ROOT}/config/execution_overrides.json" \
-    "${NEW_ROOT}/config/execution_overrides.json" "config/execution_overrides.json"
 
 # --- logs/ ---
 if [ "${WITH_LOGS}" -eq 1 ]; then
