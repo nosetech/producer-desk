@@ -63,6 +63,11 @@ DEFAULT_DASHBOARD_SETTINGS: dict[str, float] = {
     "sync_tick_interval_seconds": DEFAULT_SYNC_TICK_INTERVAL_SECONDS,
 }
 
+# ポーリングでのClosedのissueの取得件数の既定値（issue #360）。
+DEFAULT_POLL_CLOSED_ISSUE_LIMIT = 50
+# ポーリングの連続失敗がこの回数に達したらSlack通知する既定値（issue #279・#360）。
+DEFAULT_POLLING_FAILURE_ALERT_THRESHOLD = 3
+
 # 利用リミット到達時の連続の自動再開の上限の既定値（issue #331）。
 DEFAULT_LIMIT_AUTO_RESUME_MAX_ATTEMPTS = 3
 
@@ -189,6 +194,30 @@ def _load_positive_number(key: str, default: float, config_path: Path | None) ->
             f"config/projects.yamlの{key}は正の数値である必要があります（実際の値: {raw!r}）。"
         )
     return float(raw)
+
+
+def _load_positive_int(key: str, default: int, config_path: Path | None) -> int:
+    """トップレベルキー`key`を正の整数として読む。未指定なら`default`（issue #360）。"""
+    raw = _load_yaml_data(config_path).get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        raise ValueError(
+            f"config/projects.yamlの{key}は正の整数である必要があります（実際の値: {raw!r}）。"
+        )
+    return raw
+
+
+def load_poll_closed_issue_limit(config_path: Path | None = None) -> int:
+    """ポーリングで取得するClosedのissueの件数（`poll_closed_issue_limit`、既定50）。"""
+    return _load_positive_int(
+        "poll_closed_issue_limit", DEFAULT_POLL_CLOSED_ISSUE_LIMIT, config_path
+    )
+
+
+def load_polling_failure_alert_threshold(config_path: Path | None = None) -> int:
+    """ポーリングの連続失敗を通知する回数（`polling_failure_alert_threshold`、既定3）。"""
+    return _load_positive_int(
+        "polling_failure_alert_threshold", DEFAULT_POLLING_FAILURE_ALERT_THRESHOLD, config_path
+    )
 
 
 def load_github_token(config_path: Path | None = None) -> str | None:
