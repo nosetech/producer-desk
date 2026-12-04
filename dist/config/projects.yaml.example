@@ -57,6 +57,15 @@ projects:
 # ollama-bench（ローカルLLM生成呼び出し）のタイムアウト（秒、既定300）
 # ollama_bench_timeout_seconds: 300
 #
+# --- ポーリングの取得件数・異常通知（issue #360）---
+# 省略可。値は正の整数のみ（0以下・数値以外は起動時エラー）。反映には再起動が必要。
+# ポーリングで取得するClosedのissueの件数（既定50）。活動ログの表示と、
+# status:closed未付与のクローズ済みissueの検知に使う直近分。body・commentsを含むため、
+# 大きくするとレスポンスが大きくなり通信の瞬断に遭いやすくなる
+# poll_closed_issue_limit: 50
+# ポーリングがこの回数連続で失敗したらSlackに通知する（既定3。復旧時にも1回通知）
+# polling_failure_alert_threshold: 3
+#
 # ダッシュボード向け（GET /api/settings経由で配信。ダッシュボードのリロードで反映）
 # プロジェクト別issue一覧のクライアントキャッシュTTL（秒、既定60）
 # issue_cache_ttl_seconds: 60
