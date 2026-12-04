@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import subprocess
 
+import pytest
+
 from orchestrator.aggregation import IssueSummary, PrCandidate
 from orchestrator.github_client import (
     BOT_COMMENT_MARKER,
@@ -15,6 +17,7 @@ from orchestrator.github_client import (
     get_issue_detail,
     get_pr_branch,
     get_pr_status_check_rollup,
+    is_transient_gh_error,
     issue_filter_query,
     list_issue_page,
     list_issues,
@@ -149,8 +152,17 @@ def test_list_issues_fetches_all_open_and_recent_closed() -> None:
     base = ["gh", "issue", "list", "--repo", "nosetech/project-a"]
     assert fake_run.calls == [  # type: ignore[attr-defined]
         [*base, "--state", "open", "--json", fields, "--limit", "1000"],
-        [*base, "--state", "closed", "--json", fields, "--limit", "100"],
+        [*base, "--state", "closed", "--json", fields, "--limit", "50"],
     ]
+
+
+def test_list_issues_uses_configured_closed_limit() -> None:
+    fake_run = _fake_run([])
+
+    list_issues("nosetech/project-a", run=fake_run, closed_limit=20)
+
+    closed_cmd = fake_run.calls[1]  # type: ignore[attr-defined]
+    assert closed_cmd[closed_cmd.index("--limit") + 1] == "20"
 
 
 def _raw_issue(number: int, state: str = "OPEN") -> dict:
@@ -800,3 +812,83 @@ def test_list_issue_page_rejects_unknown_status() -> None:
         raise AssertionError("expected ValueError")
     except ValueError:
         pass
+
+
+def _transient_error() -> subprocess.CalledProcessError:
+    return subprocess.CalledProcessError(
+        1,
+        "gh",
+        stderr="read tcp 192.168.10.101:50361->20.27.177.116:443: read: connection reset by peer",
+    )
+
+
+def _fake_run_failing_then(failures: list[Exception], issues: list[dict]) -> object:
+    """最初の`len(failures)`回は例外を送出し、その後は`issues`を返すフェイク。"""
+    calls: list[list[str]] = []
+    pending = list(failures)
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if pending:
+            raise pending.pop(0)
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout=json.dumps(issues), stderr=""
+        )
+
+    run.calls = calls  # type: ignore[attr-defined]
+    return run
+
+
+def test_list_issues_retries_transient_error_with_exponential_backoff(caplog) -> None:  # type: ignore[no-untyped-def]
+    # issue #360: connection reset等の一過性エラーは短い間隔でリトライし、周期を失敗させない。
+    fake_run = _fake_run_failing_then([_transient_error(), _transient_error()], [_raw_issue(1)])
+    sleeps: list[float] = []
+
+    with caplog.at_level("WARNING", logger="orchestrator.github_client"):
+        result = list_issues("nosetech/project-a", run=fake_run, sleep=sleeps.append)
+
+    # open取得で2回失敗→3回目で成功、closed取得は1回で成功
+    assert len(fake_run.calls) == 4  # type: ignore[attr-defined]
+    assert sleeps == [1.0, 2.0]
+    assert [i.number for i in result] == [1]
+    assert "再試行します" in caplog.text
+
+
+def test_list_issues_raises_after_transient_retries_exhausted() -> None:
+    fake_run = _fake_run_failing_then([_transient_error()] * 3, [])
+    sleeps: list[float] = []
+
+    with pytest.raises(subprocess.CalledProcessError):
+        list_issues("nosetech/project-a", run=fake_run, sleep=sleeps.append)
+
+    assert len(fake_run.calls) == 3  # type: ignore[attr-defined]
+    assert sleeps == [1.0, 2.0]
+
+
+def test_list_issues_does_not_retry_permanent_error() -> None:
+    error = subprocess.CalledProcessError(1, "gh", stderr="HTTP 401: Bad credentials")
+    fake_run = _fake_run_failing_then([error], [])
+    sleeps: list[float] = []
+
+    with pytest.raises(subprocess.CalledProcessError):
+        list_issues("nosetech/project-a", run=fake_run, sleep=sleeps.append)
+
+    assert len(fake_run.calls) == 1  # type: ignore[attr-defined]
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (_transient_error(), True),
+        (subprocess.CalledProcessError(1, "gh", stderr="net/http: TLS handshake timeout"), True),
+        (subprocess.CalledProcessError(1, "gh", stderr="HTTP 502: Bad Gateway"), True),
+        (subprocess.CalledProcessError(1, "gh", stderr=b"i/o timeout"), True),
+        (subprocess.TimeoutExpired("gh", 30), True),
+        (subprocess.CalledProcessError(1, "gh", stderr="HTTP 404: Not Found"), False),
+        (subprocess.CalledProcessError(1, "gh", stderr=None), False),
+        (ValueError("x"), False),
+    ],
+)
+def test_is_transient_gh_error(error: BaseException, expected: bool) -> None:
+    assert is_transient_gh_error(error) is expected

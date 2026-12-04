@@ -8,6 +8,7 @@ config/projects.yaml を読み込み、5分間隔のポーリングループを�
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import threading
@@ -26,6 +27,8 @@ from orchestrator.config import (
     load_github_token,
     load_litellm_health_timeout_seconds,
     load_log_retention_days,
+    load_poll_closed_issue_limit,
+    load_polling_failure_alert_threshold,
     load_polling_interval_seconds,
     load_projects,
     resolve_github_token,
@@ -36,6 +39,7 @@ from orchestrator.github_client import (
 )
 from orchestrator.github_client import get_pr_status_check_rollup as gh_get_pr_status_check_rollup
 from orchestrator.github_client import gh_issue_create_supports_attach, gh_supports_attach
+from orchestrator.github_client import list_issues as gh_list_issues
 from orchestrator.github_client import post_comment as gh_post_comment
 from orchestrator.issue_plan import PlanRunner, execution_env, generate_plan
 from orchestrator.labels import gh_add_label, gh_get_labels, gh_remove_label
@@ -175,14 +179,21 @@ def main() -> None:
     ci_wait_timeout_hours = load_ci_wait_timeout_hours()
     litellm_health_timeout_seconds = load_litellm_health_timeout_seconds()
     dashboard_settings = load_dashboard_settings()
+    # issue #360: ポーリングのClosed取得件数・連続失敗の通知閾値。不正値は起動時エラー。
+    poll_closed_issue_limit = load_poll_closed_issue_limit()
+    polling_failure_alert_threshold = load_polling_failure_alert_threshold()
     logger.info(
         "有効なタイミング設定: polling_interval_seconds=%s ci_wait_timeout_hours=%s "
-        "litellm_health_timeout_seconds=%s dashboard=%s",
+        "litellm_health_timeout_seconds=%s dashboard=%s poll_closed_issue_limit=%s "
+        "polling_failure_alert_threshold=%s",
         polling_interval_seconds,
         ci_wait_timeout_hours,
         litellm_health_timeout_seconds,
         dashboard_settings,
+        poll_closed_issue_limit,
+        polling_failure_alert_threshold,
     )
+    list_issues = functools.partial(gh_list_issues, closed_limit=poll_closed_issue_limit)
 
     if not projects:
         logger.error("config/projects.yaml にプロジェクトが登録されていません。")
@@ -215,7 +226,9 @@ def main() -> None:
     review_notifier = ReviewNotifier()
     polling_health = PollingHealth()
     health_notifier = PollingHealthNotifier(
-        polling_health, interval_seconds=polling_interval_seconds
+        polling_health,
+        interval_seconds=polling_interval_seconds,
+        failure_threshold=polling_failure_alert_threshold,
     )
 
     def on_issues_fetched(issues_by_repo: dict) -> None:
@@ -279,6 +292,7 @@ def main() -> None:
             "projects": projects,
             "interval_seconds": polling_interval_seconds,
             "on_update": on_update,
+            "list_issues": list_issues,
             "on_issues_fetched": on_issues_fetched,
             "is_dispatch_active": dispatch_queue.is_active,
             "stop_event": stop_event,
@@ -302,6 +316,7 @@ def main() -> None:
         dispatch_queue=dispatch_queue,
         port=port,
         dashboard_settings=dashboard_settings,
+        list_issues=list_issues,
         github_token=attachment_token,
         read_only=read_only,
         attach_supported=attach_supported,
