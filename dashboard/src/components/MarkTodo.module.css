@@ -1,0 +1,236 @@
+/* タグなしissueの「todoにする」ボタン・確認ダイアログ（issue #357）。
+   値はデザイン feature/issue-357-mark-todo（.logic.js の r.td / tdc / tdDot / tdSpin）に合わせる。
+   デザインの --idle / --idle-bg（status:todo の色）は --accent-gray / --accent-gray-bg に対応する。 */
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes backdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dialogRise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 「返信する」（.replyBtn）と同じ寸法・角丸・フォントで、背景は透明。 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--accent-gray);
+  color: var(--text-primary);
+}
+
+.btn:disabled {
+  cursor: default;
+  opacity: 0.8;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-gray);
+  flex: none;
+}
+
+.spin {
+  flex: none;
+  animation: spin 1s linear infinite;
+  color: var(--accent-gray);
+}
+
+@media (max-width: 640px) {
+  .btn {
+    padding: 8px 13px;
+    min-height: 40px;
+    font-size: 12.5px;
+  }
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 10, 15, 0.32);
+  padding: 20px;
+  animation: backdropFade 0.18s ease;
+}
+
+.dialog {
+  width: min(420px, calc(100% - 40px));
+  max-height: calc(100% - 32px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 18px 18px 16px;
+  box-shadow: 0 10px 44px rgba(0, 0, 0, 0.42);
+  animation: dialogRise 0.2s ease;
+}
+
+.headingRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.iconBadge {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: var(--accent-gray-bg);
+  color: var(--accent-gray);
+}
+
+.heading {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.detail {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.detailNumber {
+  font-family: var(--font-mono);
+  color: var(--accent-blue);
+}
+
+.note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+.note code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.labelDiff {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.labelFrom,
+.labelTo {
+  padding: 2px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.labelFrom {
+  background: var(--warn-bg);
+  color: var(--warn);
+  text-decoration: line-through;
+}
+
+.labelTo {
+  background: var(--accent-gray-bg);
+  color: var(--accent-gray);
+}
+
+.actions {
+  display: flex;
+  gap: 9px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.cancelBtn {
+  display: inline-flex;
+  align-items: center;
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+
+.cancelBtn:hover {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+}
+
+.okBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--accent-gray);
+  background: var(--accent-gray-bg);
+  color: var(--accent-gray);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.12s;
+}
+
+.okBtn:hover {
+  filter: brightness(1.08);
+}

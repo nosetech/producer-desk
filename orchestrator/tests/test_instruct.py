@@ -16,12 +16,15 @@ from orchestrator.dispatch_queue import DispatchQueue
 from orchestrator.instruct import (
     APPROVE_DEFAULT_MESSAGE,
     InvalidPrSelectionError,
+    NotUntaggedError,
     PrSelectionRequiredError,
     ReviewMergeError,
     handle_create_issue,
     handle_instruct,
+    handle_mark_todo,
 )
 from orchestrator.labels import (
+    INBOX_LABEL,
     STATUS_CLOSED,
     STATUS_IN_PROGRESS,
     STATUS_IN_REVIEW,
@@ -894,3 +897,48 @@ def test_handle_instruct_approve_rejects_pr_number_outside_candidates() -> None:
 
     assert review_merge.merge_calls == []
     assert review_merge.close_calls == []
+
+
+def test_handle_mark_todo_adds_status_todo_only() -> None:
+    """issue #357: タグなしのOPENなissueには`status:todo`だけを付与する。"""
+    labels = FakeLabels({"enhancement"})
+    stages: list[str] = []
+
+    handle_mark_todo(
+        "o/r",
+        1,
+        get_labels=labels.get_labels,
+        get_issue_state=lambda repo, n: "OPEN",
+        add_label=labels.add_label,
+        remove_label=labels.remove_label,
+        on_stage=stages.append,
+    )
+
+    assert labels.labels == {"enhancement", STATUS_TODO}
+    assert stages == ["add"]
+
+
+@pytest.mark.parametrize(
+    ("initial", "state"),
+    [
+        ({STATUS_IN_PROGRESS}, "OPEN"),
+        ({STATUS_TODO}, "OPEN"),
+        ({STATUS_CLOSED}, "CLOSED"),
+        ({INBOX_LABEL, "bug"}, "OPEN"),
+        (set(), "CLOSED"),
+    ],
+)
+def test_handle_mark_todo_rejects_non_untagged_issue(initial: set[str], state: str) -> None:
+    labels = FakeLabels(initial)
+
+    with pytest.raises(NotUntaggedError):
+        handle_mark_todo(
+            "o/r",
+            1,
+            get_labels=labels.get_labels,
+            get_issue_state=lambda repo, n: state,
+            add_label=labels.add_label,
+            remove_label=labels.remove_label,
+        )
+
+    assert labels.labels == initial

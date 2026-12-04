@@ -225,6 +225,22 @@ export function postMarkInReview(
 }
 
 /**
+ * タグなし（状態ラベル未付与）のissueに`status:todo`を付与する（issue #357）。
+ * ラベル変更のみで、AIへの指示コメントの投稿・ディスパッチは行われない。
+ */
+export function postMarkTodo(
+  repo: string,
+  issueNumber: number,
+  progressId?: string,
+): Promise<{ label: string }> {
+  return fetch(`${repoPath(repo)}/issues/${issueNumber}/mark-todo`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ progressId }),
+  }).then((res) => parseJsonOrThrow<{ label: string }>(res));
+}
+
+/**
  * 利用リミット待ちの自動再開を取り消す（issue #331）。取り消しコメントを投稿するだけで、
  * ラベルは変えない（判断待ちのまま）。
  */

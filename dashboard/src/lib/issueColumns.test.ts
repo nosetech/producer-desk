@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_COLUMN_WIDTHS,
+  MARK_TODO_ACTIONS_WIDTH,
   columnsToTemplate,
   parseColumnWidths,
   resizeColumn,
+  withMinActionsWidth,
 } from "./issueColumns";
 
 describe("resizeColumn", () => {
@@ -54,5 +56,21 @@ describe("columnsToTemplate", () => {
     expect(columnsToTemplate(DEFAULT_COLUMN_WIDTHS)).toBe(
       "24px 58px minmax(0, 1fr) 116px 44px 78px 142px",
     );
+  });
+});
+
+describe("withMinActionsWidth", () => {
+  it("操作列が狭ければ指定幅まで広げる", () => {
+    const w = withMinActionsWidth(
+      DEFAULT_COLUMN_WIDTHS,
+      MARK_TODO_ACTIONS_WIDTH,
+    );
+    expect(w.actions).toBe(240);
+    expect(w.status).toBe(DEFAULT_COLUMN_WIDTHS.status);
+  });
+
+  it("既に広ければそのまま", () => {
+    const wide = { ...DEFAULT_COLUMN_WIDTHS, actions: 300 };
+    expect(withMinActionsWidth(wide, MARK_TODO_ACTIONS_WIDTH)).toBe(wide);
   });
 });

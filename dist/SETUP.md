@@ -270,7 +270,9 @@ launchctl load -w ~/Library/LaunchAgents/com.nosetech.producer-desk.backup-usage
 
 ## 10. アップグレード手順
 
-新バージョンのtarballへ移行する際、`scripts/migrate.sh`を使うと、旧バージョンの展開先ディレクトリに蓄積したユーザー固有の状態ファイル（`config/projects.yaml`・`config/usage.db`・`config/sessions.json`・`.env`・任意で`logs/`）を手動コピー無しで引き継げる。
+新バージョンのtarballへ移行する際、`scripts/migrate.sh`を使うと、旧バージョンの展開先ディレクトリに蓄積したユーザー固有の状態ファイル（`config/projects.yaml`・`config/usage.db`・`config/sessions.json`・`config/snippets.yaml`（定型文）・`config/prompts.yaml`（編集したプロンプト）・`config/execution_overrides.json`・`config/litellm_config.yaml`・`.env`・任意で`logs/`）を手動コピー無しで引き継げる。
+
+AIによる計画作成で未承認のまま残っている計画（`config/plan_jobs.json`）は引き継がれないため、移行前に旧バージョンのダッシュボードで承認または破棄しておくこと。
 
 ```bash
 # 1. 新バージョンのtarballを別ディレクトリに展開する（旧ディレクトリは残したまま）

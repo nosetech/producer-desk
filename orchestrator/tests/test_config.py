@@ -29,6 +29,8 @@ from orchestrator.config import (
     load_litellm_health_timeout_seconds,
     load_log_retention_days,
     load_ollama_bench_timeout_seconds,
+    load_poll_closed_issue_limit,
+    load_polling_failure_alert_threshold,
     load_polling_interval_seconds,
     load_projects,
     update_project_execution_settings,
@@ -449,3 +451,28 @@ def test_is_read_only(monkeypatch, value, expected) -> None:
     else:
         monkeypatch.setenv(READ_ONLY_ENV, value)
     assert is_read_only() is expected
+
+
+def test_polling_fetch_settings_default(tmp_path: Path) -> None:
+    # issue #360: Closedの取得件数は既定50、連続失敗の通知閾値は既定3。
+    config_path = _write_config(tmp_path, "")
+
+    assert load_poll_closed_issue_limit(config_path) == 50
+    assert load_polling_failure_alert_threshold(config_path) == 3
+
+
+def test_polling_fetch_settings_can_be_overridden(tmp_path: Path) -> None:
+    config_path = _write_config(
+        tmp_path, "poll_closed_issue_limit: 20\npolling_failure_alert_threshold: 5\n"
+    )
+
+    assert load_poll_closed_issue_limit(config_path) == 20
+    assert load_polling_failure_alert_threshold(config_path) == 5
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "true", "'50'"])
+def test_polling_fetch_settings_reject_invalid_values(tmp_path: Path, value: str) -> None:
+    config_path = _write_config(tmp_path, f"poll_closed_issue_limit: {value}\n")
+
+    with pytest.raises(ValueError, match="poll_closed_issue_limit"):
+        load_poll_closed_issue_limit(config_path)

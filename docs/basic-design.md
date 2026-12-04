@@ -27,6 +27,8 @@ issueのクローズ操作自体（人間による手動クローズ、PRマー�
 
 `status:todo` / `status:in-progress` / `needs-human-decision` / `status:in-review` / `status:closed` のいずれも付与されていないissueは、producer-deskの管理対象外として扱う（このシステムが起票していない素のissue、まだ`status:todo`すら付いていない起票直後のissue等）。管理対象外issueは判断待ち一覧・プロジェクト状況のいずれにも表示しない（[2-2](#2-2-データ取得仕様ポーリング)参照。ただし「プロジェクトの並行状況」ウィジェットの状態別件数には`untagged`として計上される。ラベル付け漏れの検知用途、issue #115）。オーケストレータは管理対象外issueに対して`status:closed`を含むいかなる状態ラベルも自動付与しない（管理対象外issueがクローズされても何もしない。対象はあくまで4つの状態ラベルのいずれかが付与済み＝一度でもproducer-deskが着手したissueのみ）。
 
+**人間による明示的な管理対象化（issue #357）**: オーケストレータは管理対象外issueに状態ラベルを自動付与しないが、人間がダッシュボードのプロジェクト別issue一覧（「タグなし」の行・カード）の「todoにする」ボタンから、明示的に`status:todo`を付与して管理対象にすることはできる（[2-3](#2-3-指示出しapi内部api)の`mark-todo`）。対象はOPENで5つの状態ラベルがいずれも無く、`inbox`ラベルも無いissueに限る（inbox項目は上記の昇格フローが正）。ラベル変更のみで、AIへの指示コメントの投稿・ディスパッチは行わない（着手は従来どおり指示で行う）。
+
 過去、この管理対象外という区分が無かったため、「状態ラベルが1つも付いていない」ことを一律「完了」と誤表示していた不具合があった（[issue #45](https://github.com/nosetech/producer-desk/issues/45)）。
 
 **補助ラベル`inbox`（issue #288）**: プロジェクト別issue一覧の「inbox」（バグ・機能アイデアの一行メモ置き場）の項目は、`inbox`ラベル＋種別ラベル（`bug` / `enhancement` / `other` のちょうど1つ）だけを持つGitHub issueとして保存する。`inbox`は上記5状態には**含まれない補助ラベル**で（`labels.py`の`INBOX_LABEL`。`STATUS_LABELS`・排他的ラベルの対象外）、状態遷移図への影響はない。状態ラベルが未付与のため上記の「管理対象外」の扱いが自然に当てはまり、Agent Runnerへは自動ディスパッチされず、判断待ち一覧・最近の活動・状態別件数（`untagged`含む）・並行状況にも混ざらない（`aggregation.is_inbox_issue`が`inbox`付きで状態ラベル無しのissueを判定し、集計から除外する）。「計画する」で計画を承認すると同じissueが昇格する（`inbox`を外して`status:todo`を付与。種別ラベルは残す。ラベル操作は現在のラベルを取得して差分のみ適用する冪等な方式）。
@@ -91,13 +93,14 @@ Agent Runnerのセッション（`--session-id`/`--resume`）はプロジェク�
 - トップレベルの`log_retention_days`（プロジェクト単位ではなくファイル全体に1つ、既定値7）で、`logs/orchestrator.log`のローテーション世代数・`logs/<repo>/*.log`（Agent Runner個別実行ログ）の保持日数の両方を制御する（[3-2](#3-2-監視方法)参照。issue #114）。
 - トップレベルの`github_token`（任意、issue #218）で、GitHubのトークンをサーバー側の設定ファイルに記載できる。Privateリポジトリを管理対象にするための設定で、設定されている場合オーケストレータは起動時に環境変数`GH_TOKEN`へ反映する（`gh`はこれを`gh auth login`の認証より優先して使う）。そのためオーケストレータが実行する`gh`コマンドと、Agent Runnerの子プロセス（環境変数を継承する）の双方に適用される。同じトークンは添付ファイルのプロキシ取得（[2-4](#2-4-ダッシュボードの画面設計)）にも使う。未設定または空なら`gh`の既存認証にそのまま委ねる。トークンはブラウザ（ダッシュボード）には一切渡さず、`config/projects.yaml`（`.gitignore`対象）にのみ平文で保存される。ログにも出力しない（使用中である旨のみ記録）。
 - **タイミング系設定（issue #201）**: 動作に影響する時間系の値は、`log_retention_days`と同様に`config/projects.yaml`のトップレベルキーで変更できる（未指定時は括弧内の既定値、正の数値のみ・不正値は起動時エラー、反映にはオーケストレータの再起動が必要。コメント付きの例は`config/projects.yaml.example`）。オーケストレータ側: `polling_interval_seconds`（300）、`ci_wait_timeout_hours`（6、[3-5](#3-5-ci完了待機中の自動再開issue-173)のCI待機タイムアウト）、`litellm_health_timeout_seconds`（3）、`ollama_bench_timeout_seconds`（300）。ダッシュボード側: `issue_cache_ttl_seconds`（60）、`dashboard_poll_interval_seconds`（30）、`sync_tick_interval_seconds`（30）。ダッシュボード側の値はブラウザから`config/projects.yaml`を直接読めないため、内部API `GET /api/settings`（`/api/state`と同じサーバー、レスポンスは上記3キーを秒単位の数値で返す）で配信し、ダッシュボードのRoute Handler（`/api/settings`）経由で`AppShell`が起動時に1回取得する。取得失敗・不正値の場合は括弧内の既定値で動作する。
+- **ポーリングの取得件数・異常通知の設定（issue #360）**: 同じく`config/projects.yaml`のトップレベルキーで変更できる（正の整数のみ・不正値は起動時エラー、反映には再起動が必要）。`poll_closed_issue_limit`（50、[2-2](#2-2-データ取得仕様ポーリング)のClosedのissueの取得件数）、`polling_failure_alert_threshold`（3、[5-2a](#5-2a-ポーリング異常の通知とヘルスチェックissue-279)の連続失敗の通知閾値）。
 
 ### 2-2. データ取得仕様（ポーリング）
 
 - **ポーリング間隔**: 既定5分。`config/projects.yaml`の`polling_interval_seconds`で変更できる（再起動後に反映、[2-1](#2-1-対象リポジトリ一覧の管理)のタイミング系設定参照、issue #201）。
-- 各対象リポジトリに対し `gh issue list --repo <repo> --state open --json number,title,labels,comments,updatedAt,state,body,createdAt,milestone --limit 1000`（Openの全件）と、同じ`--state closed --limit 100`（直近のClosed）の2回のAPI呼び出しで、issue一覧（Open・Closed双方）とラベル・コメント・更新日時・クローズ状態を取得し、結合する（`github_client.list_issues`、issue #352）。
+- 各対象リポジトリに対し `gh issue list --repo <repo> --state open --json number,title,labels,comments,updatedAt,state,body,createdAt,milestone --limit 1000`（Openの全件）と、同じ`--state closed --limit <poll_closed_issue_limit>`（直近のClosed、既定50）の2回のAPI呼び出しで、issue一覧（Open・Closed双方）とラベル・コメント・更新日時・クローズ状態を取得し、結合する（`github_client.list_issues`、issue #352）。
   - クローズ済みissueを「プロジェクトの並行状況」ウィジェットの状態表示に「完了」として反映するには、クローズ済みissueも取得対象に含める必要がある（[1章「完了」](#状態一覧遷移条件ラベル操作)参照）。`--state open` のみの取得では、issueがクローズされた瞬間に取得結果から消えてしまい、クローズをイベントとして検知できない（[issue #45](https://github.com/nosetech/producer-desk/issues/45)で判明）。
-  - Openは判断待ち・レビュー待ちの集計、コメント指示・クローズ検知の対象になるため漏れなく取得する（`gh`が内部でページを辿る。上限`POLL_OPEN_ISSUE_LIMIT`＝1000件に達した場合は黙って切り捨てず警告ログを出す）。Closedは活動ログ表示と、`status:closed`未付与のクローズ済みissueのクローズ検知に必要な直近分（`POLL_CLOSED_ISSUE_LIMIT`＝100件）に限る。かつては`--state all --limit 100`で新しい順に100件だけを取得していたため、累計100件を超えるプロジェクトでは古いOpenのissueが一覧・監視から漏れていた（issue #352）。Open・Closedの取得の合間に状態が変わったissueは両方に現れうるため、先に取得したOpen側を採用して重複を除く。どちらかの取得に失敗した場合は例外をそのまま伝播し、部分的な結果は返さない（「issueが消えた」と誤認させないため）。
+  - Openは判断待ち・レビュー待ちの集計、コメント指示・クローズ検知の対象になるため漏れなく取得する（`gh`が内部でページを辿る。上限`POLL_OPEN_ISSUE_LIMIT`＝1000件に達した場合は黙って切り捨てず警告ログを出す）。Closedは活動ログ表示と、`status:closed`未付与のクローズ済みissueのクローズ検知に必要な直近分に限る（既定50件、`config/projects.yaml`の`poll_closed_issue_limit`で変更可。issue #360）。かつては`--state all --limit 100`で新しい順に100件だけを取得していたため、累計100件を超えるプロジェクトでは古いOpenのissueが一覧・監視から漏れていた（issue #352）。Open・Closedの取得の合間に状態が変わったissueは両方に現れうるため、先に取得したOpen側を採用して重複を除く。どちらかの取得に失敗した場合は例外をそのまま伝播し、部分的な結果は返さない（「issueが消えた」と誤認させないため）。ただし、`stderr`に`connection reset`・`timeout`・`TLS handshake`・HTTP 5xx等を含む一過性の失敗に限り、1秒→2秒の指数バックオフで最大2回までリトライしてから失敗とする（警告ログを出す。認証・権限・404等の恒久的なエラーはリトライしない。issue #360）。
   - 画面のプロジェクト別issue一覧は、この取得とは別に状態タブ単位・50件単位で取得する（本節後述の「プロジェクト別issue一覧の取得」）。
 - 取得結果から、以下の処理を行う。
   - **クローズ検知によるラベル遷移**: 取得したissueのうち、`state` が `CLOSED` かつ現在 `status:todo` / `status:in-progress` / `needs-human-decision` / `status:in-review` のいずれかが付与されている（＝producer-deskが管理していた）issueは、[1章「冪等な状態遷移フロー」](#冪等な状態遷移フロー)と同じ`transition_label`で `status:closed` に遷移させる。管理対象外issue（[1章「管理対象外issueの扱い」](#管理対象外issueの扱い)）はクローズされても何もしない。
@@ -243,6 +246,12 @@ Content-Type: application/json
 - 判断待ち（`needs-human-decision`）のissueを`status:in-review`へ変更する。AIの遷移漏れによる誤遷移を人間がUIから直すための保険で、`transition_label`で冪等にラベルだけを付け替える（コメント投稿・ディスパッチなし）。リクエストボディは任意（`progressId`のみ。`on_stage`は`remove` / `add`）。
 - 現在のラベルが`needs-human-decision`でない場合は409。未登録リポジトリは404。issue単位の`InstructInFlightLocks`を`instruct`と共有し、処理中は409。`ORCHESTRATOR_READ_ONLY=1`では他の書き込み系APIと同様に403。
 - ダッシュボードの判断待ちカードの「レビュー待ちに変更」ボタン（確認ダイアログ付き）から呼ばれる。デザインは[design-prompt-dashboard-diff-relabel.md](./design-prompt-dashboard-diff-relabel.md)参照。
+
+**`POST /api/projects/{repo}/issues/{issue_number}/mark-todo`（タグなしissueへの`status:todo`付与、issue #357）**
+
+- 管理対象外（[1章「管理対象外issueの扱い」](#管理対象外issueの扱い)）のissueに`status:todo`を付与する。`transition_label`で冪等にラベルだけを付与する（コメント投稿・ディスパッチなし）。リクエストボディは任意（`progressId`のみ。`on_stage`は`add`）。応答は`200 {"label": "status:todo"}`で、成功後は`StateStore`を同期更新する。
+- 判定はキャッシュ済み一覧ではなく、`gh issue view`で取得した現在のラベル・状態で行う。OPENで5つの状態ラベル（`labels.STATUS_LABELS`）がいずれも無く、`inbox`ラベルも無い場合のみ許可し、既に状態ラベルがある（付け替えはしない）・クローズ済み・inbox項目の場合は409。未登録リポジトリは404、`gh`の失敗は502。issue単位の`InstructInFlightLocks`を`instruct`と共有し、処理中は409。`ORCHESTRATOR_READ_ONLY=1`では403。
+- ダッシュボードのプロジェクト別issue一覧で、タグなし（OPENで状態ラベル無し）の行・カードの「todoにする」ボタン（確認ダイアログ付き）から呼ばれる。成功後は一覧を再取得する。デザインは`feature/issue-357-mark-todo`（[design-prompt-dashboard-diff-mark-todo.md](./design-prompt-dashboard-diff-mark-todo.md)）。
 
 **`POST /api/projects/{repo}/issues/{issue_number}/limit-wait/cancel`（利用リミット待ちの自動再開の取り消し、issue #331）**
 
@@ -646,7 +655,7 @@ AI計画ジョブ（issue #299）が`succeeded`または`failed`になった時�
 
 ポーリングループ自身の最終成功時刻・連続失敗回数を、`server._refresh_store`由来の`last_polled_at`とは別に保持する（`orchestrator/polling_health.py`）。
 
-- 連続3回失敗、または最終成功からポーリング間隔の3倍（下限15分）以上経過（停滞）した場合、Slackに1回だけ通知する。同一障害中は再通知せず、復旧時に復旧通知を1回送る
+- 連続3回失敗（`config/projects.yaml`の`polling_failure_alert_threshold`で変更可、issue #360。`gh issue list`の一過性エラーのリトライ（[2-2](#2-2-データ取得仕様ポーリング)）で回復した場合は失敗に数えない）、または最終成功からポーリング間隔の3倍（下限15分）以上経過（停滞）した場合、Slackに1回だけ通知する。同一障害中は再通知せず、復旧時に復旧通知を1回送る
 - 停滞はポーリングスレッドとは別の監視スレッドが60秒ごとに評価するため、ポーリングが完全に止まっても検知できる
 - `GET /api/health` が `polling.{last_success_at, consecutive_failures, last_error, seconds_since_last_success, stalled}` を返す
 - `gh`等の外部コマンドが失敗した場合（`CalledProcessError`/`TimeoutExpired`）、`orchestrator.log`にトレースバックとは別にコマンド・終了コード・`stderr`/`stdout`（各2000文字で切り詰め、トークン類はマスク）を「外部コマンドの失敗詳細」として出力する。`last_error`（Slack通知の「最終エラー」にも載る）にも同じ情報を各500文字までに切り詰めて含める（issue #354、`orchestrator/process_errors.py`）
@@ -748,9 +757,10 @@ git cloneに依存せず、必要なファイルだけを配布し好きなデ�
 
 対応issue: [#155](https://github.com/nosetech/producer-desk/issues/155)
 
-tarballを新バージョンの別ディレクトリに展開する運用のため、旧展開先に蓄積したtarball非同梱・ユーザー固有の状態ファイル（`config/projects.yaml`・`config/usage.db`・`config/sessions.json`・`.env`・`logs/`）は、展開のたびに手動でコピーする必要があった。`add_project.sh`/`_add_project_entry.py`と同様の構成で`dist/scripts/migrate.sh`（単体のbashスクリプト、追加依存なし）を用意し、旧展開先ディレクトリを引数に取って新展開先（カレントディレクトリ）へコピーする。
+tarballを新バージョンの別ディレクトリに展開する運用のため、旧展開先に蓄積したtarball非同梱・ユーザー固有の状態ファイル（`config/projects.yaml`・`config/usage.db`・`config/sessions.json`・`config/snippets.yaml`・`config/prompts.yaml`・`config/execution_overrides.json`・`config/litellm_config.yaml`・`.env`・`logs/`）は、展開のたびに手動でコピーする必要があった。`add_project.sh`/`_add_project_entry.py`と同様の構成で`dist/scripts/migrate.sh`（単体のbashスクリプト、追加依存なし）を用意し、旧展開先ディレクトリを引数に取って新展開先（カレントディレクトリ）へコピーする。
 
-- **対象ファイルと検証**: `config/projects.yaml`はPyYAMLが利用可能な場合にYAMLとしてパース可能か検証、`config/sessions.json`は標準ライブラリの`json`でパース可能か検証してからコピーする（不正な場合は移行を中止）。`.env`はそのままコピー。`logs/`は必須ではないため`--with-logs`指定時のみ対象
+- **対象ファイルと検証**: `config/projects.yaml`はPyYAMLが利用可能な場合にYAMLとしてパース可能か検証、`config/sessions.json`は標準ライブラリの`json`でパース可能か検証してからコピーする（不正な場合は移行を中止）。ダッシュボード等で作成・編集される`config/snippets.yaml`（定型文、issue #323）・`config/prompts.yaml`（プロンプトの上書き分、issue #149）・`config/litellm_config.yaml`（LiteLLM Proxy設定）は`projects.yaml`と同じYAML検証、`config/execution_overrides.json`（issueごとの実行手段の都度上書き、issue #176）は`sessions.json`と同じJSON検証を経てコピーする（issue #358で追加）。YAML/JSONの検証はいずれのファイルのコピーよりも前にまとめて行い、1つでも不正なら何もコピーせずに中止する。`.env`はそのままコピー。`logs/`は必須ではないため`--with-logs`指定時のみ対象
+- **対象外のファイル**: `config/plan_jobs.json`（AI計画ジョブ、issue #299）は承認（issue登録）または破棄されるまでの一時データで、新バージョン起動時に実行中だったジョブは中断扱いになるため引き継がない。未承認の計画がある場合は、旧バージョンで承認・破棄してから移行する。`config/media_uploads/`（添付の一時保存先、issue #301）も送信までの一時ファイルのため対象外
 - **`config/usage.db`のスキーマバージョニング**: `orchestrator/orchestrator/usage_store.py`にSQLiteの`PRAGMA user_version`を使った最小限のスキーマバージョン管理（`SCHEMA_VERSION`定数）を導入した。新規作成時・スキーマバージョン管理導入以前に作成されたDB（`user_version`が未設定=0）ではバージョンを書き込むだけで通す一方、`SCHEMA_VERSION`と異なる値が設定されている場合は`_connect()`が`RuntimeError`で処理を止める。`migrate.sh`側も独立した定数`EXPECTED_USAGE_DB_SCHEMA_VERSION`を持ち、コピー前に`PRAGMA user_version`を比較して不一致なら自動移行せずエラーで停止する（将来テーブル定義を変更する際は、`usage_store.py`の`SCHEMA_VERSION`と`migrate.sh`の`EXPECTED_USAGE_DB_SCHEMA_VERSION`を両方インクリメントし、`_connect()`に変換ロジックを追加する運用を想定。現時点ではスキーマ変更の予定が無いため、フルのマイグレーションフレームワークは導入せず、この最小限の枠組みに留めている）。コピー自体は`sqlite3 <src> ".backup '<dst>'"`（オンラインバックアップAPI）で行うため、旧バージョンのオーケストレータを稼働させたまま実行しても不整合なコピーにならない（`scripts/backup_usage_db.sh`と同じ手法）
 - **上書き挙動**: 新展開先に同名ファイルが既に存在する場合、既定ではスキップ（何度実行しても安全）。`--force`指定時は`<file>.bak-<timestamp>`へリネームしてバックアップした上で上書きする
 - **inbox用ラベルの作成（issue #288）**: ファイル移行の後に、新展開先の`config/projects.yaml`（`--force`無しでコピーがスキップされた場合も移行先の既存ファイルが対象）に載っている全リポジトリへ、`inbox` / `bug` / `enhancement` / `other`のうち不足しているラベルだけを`gh label create`で作成する（冪等）。`gh`未導入・未認証・権限不足・リポジトリ到達不可の場合は、ファイル移行の成否とは切り離して警告を出して続行し、失敗したリポジトリと手動実行手順を最後にまとめて表示する。`--skip-labels`で省略できる。新規プロジェクトは`add_project.sh`が同じラベルを作成する。ラベルの名前・色・説明は`labels.py`の`INBOX_LABEL_DEFS`・`add_project.sh`・`migrate.sh`で同じ値を持つ（変更時は3箇所を揃える）。

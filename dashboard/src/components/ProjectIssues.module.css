@@ -975,10 +975,20 @@
     text-wrap: pretty;
   }
 
+  /* 操作ボタンが1行に入りきらないときは、まとめて2行目に右寄せで折り返す
+     （issue #357、デザイン feature/issue-357-mark-todo）。 */
   .cardMeta {
     display: flex;
     align-items: center;
+    gap: 10px 12px;
+    flex-wrap: wrap;
+  }
+
+  .cardActions {
+    display: flex;
+    align-items: center;
     gap: 12px;
+    margin-left: auto;
   }
 
   .metaItem {

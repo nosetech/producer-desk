@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import subprocess
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
@@ -37,7 +38,36 @@ ISSUE_DETAIL_FIELDS = "body,comments,author,url,createdAt"
 POLL_OPEN_ISSUE_LIMIT = 1000
 # Closedは活動ログ表示と、`status:closed`未付与のクローズ済みissueのクローズ検知に使う
 # 直近分のみ取得する（ポーリング間隔内にクローズされる件数はこれを大きく下回る）。
-POLL_CLOSED_ISSUE_LIMIT = 100
+# config/projects.yamlの`poll_closed_issue_limit`で変更できる（issue #360）。この値は
+# 未設定時の既定値。body・commentsを含む大きなレスポンスほど通信中の切断に遭いやすいため
+# 必要十分な件数に絞る。
+POLL_CLOSED_ISSUE_LIMIT = 50
+
+# `gh issue list`の一過性エラー（通信の瞬断・タイムアウト・GitHub側の5xx等）に限った
+# リトライ（issue #360）。認証・権限・引数誤り等の恒久的なエラーはリトライしない。
+# リトライ回数（初回を除く）と、指数バックオフの初回待機秒数（1秒→2秒…）。
+GH_TRANSIENT_RETRY_ATTEMPTS = 2
+GH_TRANSIENT_RETRY_BASE_DELAY_SECONDS = 1.0
+# `stderr`にこれらのいずれかを含む失敗を一過性とみなす（大文字小文字は区別しない）。
+_TRANSIENT_ERROR_PATTERNS: tuple[str, ...] = (
+    "connection reset",
+    "connection refused",
+    "broken pipe",
+    "timeout",
+    "timed out",
+    "tls handshake",
+    "unexpected eof",
+    "no such host",
+    "network is unreachable",
+    "temporary failure",
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+)
 
 # プロジェクト別issue一覧（画面）の1回あたりの取得件数（既定かつ上限、issue #352）。
 ISSUE_PAGE_LIMIT = 50
@@ -80,13 +110,61 @@ GetCurrentBranchFn = Callable[[str], str]
 FindOpenPrByBranchFn = Callable[[str, str], dict | None]
 AppendPrIssueReferenceFn = Callable[[str, int, int, str], None]
 GetIssueDetailFn = Callable[[str, int], dict]
+GetIssueStateFn = Callable[[str, int], str]
 ListOpenMilestonesFn = Callable[[str], list[str]]
 ListRepoLabelsFn = Callable[[str], list[str]]
 UpdateIssueMetaFn = Callable[..., None]
 GetPrStatusCheckRollupFn = Callable[[str, int], list[dict]]
 
 
-def _gh_issue_list(repo: str, state: str, limit: int, run: RunFn) -> list[dict]:
+SleepFn = Callable[[float], None]
+
+
+def is_transient_gh_error(error: BaseException) -> bool:
+    """`gh`の失敗が、時間をおけば成功しうる一過性のもの（通信の瞬断・5xx等）か（issue #360）。"""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return True
+    if not isinstance(error, subprocess.CalledProcessError):
+        return False
+    stderr = error.stderr or ""
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode(errors="replace")
+    lowered = stderr.lower()
+    return any(pattern in lowered for pattern in _TRANSIENT_ERROR_PATTERNS)
+
+
+def _gh_issue_list(
+    repo: str, state: str, limit: int, run: RunFn, sleep: SleepFn = time.sleep
+) -> list[dict]:
+    """`gh issue list`を実行する。一過性エラーに限り指数バックオフでリトライする（issue #360）。
+
+    リトライしても失敗した場合・恒久的なエラーの場合は、最後の例外をそのまま伝播する。
+    """
+    for attempt in range(GH_TRANSIENT_RETRY_ATTEMPTS + 1):
+        try:
+            return _run_gh_issue_list(repo, state, limit, run)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            if attempt >= GH_TRANSIENT_RETRY_ATTEMPTS or not is_transient_gh_error(e):
+                raise
+            delay = GH_TRANSIENT_RETRY_BASE_DELAY_SECONDS * (2**attempt)
+            stderr = (e.stderr or "") if isinstance(e, subprocess.CalledProcessError) else ""
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode(errors="replace")
+            logger.warning(
+                "%s の%sのissue取得が一過性エラーで失敗しました。%.0f秒後に再試行します"
+                "（%d/%d回目）: %s",
+                repo,
+                state,
+                delay,
+                attempt + 1,
+                GH_TRANSIENT_RETRY_ATTEMPTS,
+                stderr.strip()[:200] or type(e).__name__,
+            )
+            sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _run_gh_issue_list(repo: str, state: str, limit: int, run: RunFn) -> list[dict]:
     result = run(
         [
             "gh",
@@ -123,24 +201,38 @@ def _to_issue_summary(repo: str, issue: dict) -> IssueSummary:
     )
 
 
-def list_issues(repo: str, *, run: RunFn = subprocess.run) -> list[IssueSummary]:
+def list_issues(
+    repo: str,
+    *,
+    run: RunFn = subprocess.run,
+    closed_limit: int | None = None,
+    sleep: SleepFn = time.sleep,
+) -> list[IssueSummary]:
     """ポーリング用に、対象リポジトリのOpenのissue全件と直近のClosedのissueを取得する。
 
-    `gh issue list --state open --limit 1000` と `--state closed --limit 100` の結合
-    （issue #352）。Openは判断待ち・レビュー待ちの集計やコメント指示・クローズ検知から
+    `gh issue list --state open --limit 1000` と `--state closed --limit <closed_limit>`
+    の結合（issue #352）。`closed_limit`は`config/projects.yaml`の
+    `poll_closed_issue_limit`（未指定時は`POLL_CLOSED_ISSUE_LIMIT`、issue #360）。
+    Openは判断待ち・レビュー待ちの集計やコメント指示・クローズ検知から
     漏れないよう全件、Closedはクローズ検知による`status:closed`への遷移
     （close_watcher.py）・活動ログでの「完了」表示（docs/basic-design.md 2-2）に必要な
     直近分に限る。どちらかの取得に失敗した場合は例外をそのまま伝播し、部分的な結果は
     返さない（「issueが消えた」と誤認させないため）。
     """
-    open_issues = _gh_issue_list(repo, "open", POLL_OPEN_ISSUE_LIMIT, run)
+    open_issues = _gh_issue_list(repo, "open", POLL_OPEN_ISSUE_LIMIT, run, sleep)
     if len(open_issues) >= POLL_OPEN_ISSUE_LIMIT:
         logger.warning(
             "%s のOpenのissueが取得上限（%d件）に達しました。上限を超える分は監視対象外になります",
             repo,
             POLL_OPEN_ISSUE_LIMIT,
         )
-    closed_issues = _gh_issue_list(repo, "closed", POLL_CLOSED_ISSUE_LIMIT, run)
+    closed_issues = _gh_issue_list(
+        repo,
+        "closed",
+        POLL_CLOSED_ISSUE_LIMIT if closed_limit is None else closed_limit,
+        run,
+        sleep,
+    )
     seen: set[int] = set()
     result: list[IssueSummary] = []
     for issue in [*open_issues, *closed_issues]:
@@ -405,6 +497,20 @@ def get_issue_detail(repo: str, issue_number: int, *, run: RunFn = subprocess.ru
         "url": raw.get("url"),
         "comments": raw.get("comments") or [],
     }
+
+
+def get_issue_state(repo: str, issue_number: int, *, run: RunFn = subprocess.run) -> str:
+    """単一issueの状態（`OPEN`/`CLOSED`）を取得する（`gh issue view --json state`、issue #357）。
+
+    キャッシュ済み一覧の古い状態に依存せず、ラベル付与前に最新の状態を確認するために使う。
+    """
+    result = run(
+        ["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "state"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return str(json.loads(result.stdout).get("state") or "")
 
 
 def post_comment(repo: str, issue_number: int, body: str, *, run: RunFn = subprocess.run) -> None:
