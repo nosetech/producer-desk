@@ -28,6 +28,14 @@ export function isClosed(issue: ProjectIssue): boolean {
   return issue.label === "status:closed";
 }
 
+/**
+ * 「todoにする」（`status:todo`の付与、issue #357）を出せるか。OPENで状態ラベルが
+ * 無いissueだけが対象（inbox項目は一覧に含まれないため考慮不要）。
+ */
+export function canMarkTodo(issue: ProjectIssue): boolean {
+  return issue.label === null && issue.state === "OPEN";
+}
+
 export function issueStatusText(key: string): string {
   return key === "status:closed" ? "完了" : statusCountMeta(key).text;
 }

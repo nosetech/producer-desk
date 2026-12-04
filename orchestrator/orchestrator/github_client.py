@@ -110,6 +110,7 @@ GetCurrentBranchFn = Callable[[str], str]
 FindOpenPrByBranchFn = Callable[[str, str], dict | None]
 AppendPrIssueReferenceFn = Callable[[str, int, int, str], None]
 GetIssueDetailFn = Callable[[str, int], dict]
+GetIssueStateFn = Callable[[str, int], str]
 ListOpenMilestonesFn = Callable[[str], list[str]]
 ListRepoLabelsFn = Callable[[str], list[str]]
 UpdateIssueMetaFn = Callable[..., None]
@@ -496,6 +497,20 @@ def get_issue_detail(repo: str, issue_number: int, *, run: RunFn = subprocess.ru
         "url": raw.get("url"),
         "comments": raw.get("comments") or [],
     }
+
+
+def get_issue_state(repo: str, issue_number: int, *, run: RunFn = subprocess.run) -> str:
+    """単一issueの状態（`OPEN`/`CLOSED`）を取得する（`gh issue view --json state`、issue #357）。
+
+    キャッシュ済み一覧の古い状態に依存せず、ラベル付与前に最新の状態を確認するために使う。
+    """
+    result = run(
+        ["gh", "issue", "view", str(issue_number), "--repo", repo, "--json", "state"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return str(json.loads(result.stdout).get("state") or "")
 
 
 def post_comment(repo: str, issue_number: int, body: str, *, run: RunFn = subprocess.run) -> None:

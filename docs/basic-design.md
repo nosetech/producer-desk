@@ -27,6 +27,8 @@ issueのクローズ操作自体（人間による手動クローズ、PRマー�
 
 `status:todo` / `status:in-progress` / `needs-human-decision` / `status:in-review` / `status:closed` のいずれも付与されていないissueは、producer-deskの管理対象外として扱う（このシステムが起票していない素のissue、まだ`status:todo`すら付いていない起票直後のissue等）。管理対象外issueは判断待ち一覧・プロジェクト状況のいずれにも表示しない（[2-2](#2-2-データ取得仕様ポーリング)参照。ただし「プロジェクトの並行状況」ウィジェットの状態別件数には`untagged`として計上される。ラベル付け漏れの検知用途、issue #115）。オーケストレータは管理対象外issueに対して`status:closed`を含むいかなる状態ラベルも自動付与しない（管理対象外issueがクローズされても何もしない。対象はあくまで4つの状態ラベルのいずれかが付与済み＝一度でもproducer-deskが着手したissueのみ）。
 
+**人間による明示的な管理対象化（issue #357）**: オーケストレータは管理対象外issueに状態ラベルを自動付与しないが、人間がダッシュボードのプロジェクト別issue一覧（「タグなし」の行・カード）の「todoにする」ボタンから、明示的に`status:todo`を付与して管理対象にすることはできる（[2-3](#2-3-指示出しapi内部api)の`mark-todo`）。対象はOPENで5つの状態ラベルがいずれも無く、`inbox`ラベルも無いissueに限る（inbox項目は上記の昇格フローが正）。ラベル変更のみで、AIへの指示コメントの投稿・ディスパッチは行わない（着手は従来どおり指示で行う）。
+
 過去、この管理対象外という区分が無かったため、「状態ラベルが1つも付いていない」ことを一律「完了」と誤表示していた不具合があった（[issue #45](https://github.com/nosetech/producer-desk/issues/45)）。
 
 **補助ラベル`inbox`（issue #288）**: プロジェクト別issue一覧の「inbox」（バグ・機能アイデアの一行メモ置き場）の項目は、`inbox`ラベル＋種別ラベル（`bug` / `enhancement` / `other` のちょうど1つ）だけを持つGitHub issueとして保存する。`inbox`は上記5状態には**含まれない補助ラベル**で（`labels.py`の`INBOX_LABEL`。`STATUS_LABELS`・排他的ラベルの対象外）、状態遷移図への影響はない。状態ラベルが未付与のため上記の「管理対象外」の扱いが自然に当てはまり、Agent Runnerへは自動ディスパッチされず、判断待ち一覧・最近の活動・状態別件数（`untagged`含む）・並行状況にも混ざらない（`aggregation.is_inbox_issue`が`inbox`付きで状態ラベル無しのissueを判定し、集計から除外する）。「計画する」で計画を承認すると同じissueが昇格する（`inbox`を外して`status:todo`を付与。種別ラベルは残す。ラベル操作は現在のラベルを取得して差分のみ適用する冪等な方式）。
@@ -244,6 +246,12 @@ Content-Type: application/json
 - 判断待ち（`needs-human-decision`）のissueを`status:in-review`へ変更する。AIの遷移漏れによる誤遷移を人間がUIから直すための保険で、`transition_label`で冪等にラベルだけを付け替える（コメント投稿・ディスパッチなし）。リクエストボディは任意（`progressId`のみ。`on_stage`は`remove` / `add`）。
 - 現在のラベルが`needs-human-decision`でない場合は409。未登録リポジトリは404。issue単位の`InstructInFlightLocks`を`instruct`と共有し、処理中は409。`ORCHESTRATOR_READ_ONLY=1`では他の書き込み系APIと同様に403。
 - ダッシュボードの判断待ちカードの「レビュー待ちに変更」ボタン（確認ダイアログ付き）から呼ばれる。デザインは[design-prompt-dashboard-diff-relabel.md](./design-prompt-dashboard-diff-relabel.md)参照。
+
+**`POST /api/projects/{repo}/issues/{issue_number}/mark-todo`（タグなしissueへの`status:todo`付与、issue #357）**
+
+- 管理対象外（[1章「管理対象外issueの扱い」](#管理対象外issueの扱い)）のissueに`status:todo`を付与する。`transition_label`で冪等にラベルだけを付与する（コメント投稿・ディスパッチなし）。リクエストボディは任意（`progressId`のみ。`on_stage`は`add`）。応答は`200 {"label": "status:todo"}`で、成功後は`StateStore`を同期更新する。
+- 判定はキャッシュ済み一覧ではなく、`gh issue view`で取得した現在のラベル・状態で行う。OPENで5つの状態ラベル（`labels.STATUS_LABELS`）がいずれも無く、`inbox`ラベルも無い場合のみ許可し、既に状態ラベルがある（付け替えはしない）・クローズ済み・inbox項目の場合は409。未登録リポジトリは404、`gh`の失敗は502。issue単位の`InstructInFlightLocks`を`instruct`と共有し、処理中は409。`ORCHESTRATOR_READ_ONLY=1`では403。
+- ダッシュボードのプロジェクト別issue一覧で、タグなし（OPENで状態ラベル無し）の行・カードの「todoにする」ボタン（確認ダイアログ付き）から呼ばれる。成功後は一覧を再取得する。デザインは`feature/issue-357-mark-todo`（[design-prompt-dashboard-diff-mark-todo.md](./design-prompt-dashboard-diff-mark-todo.md)）。
 
 **`POST /api/projects/{repo}/issues/{issue_number}/limit-wait/cancel`（利用リミット待ちの自動再開の取り消し、issue #331）**
 

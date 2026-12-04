@@ -60,6 +60,7 @@ from orchestrator.github_client import (
     CreateIssueWithAttachmentsFn,
     DeleteBranchFn,
     GetIssueDetailFn,
+    GetIssueStateFn,
     GetPrBranchFn,
     ListIssuePageFn,
     ListLinkedPrsFn,
@@ -79,6 +80,7 @@ from orchestrator.github_client import (
 from orchestrator.github_client import delete_branch as gh_delete_branch
 from orchestrator.github_client import ensure_labels as gh_ensure_labels
 from orchestrator.github_client import get_issue_detail as gh_get_issue_detail
+from orchestrator.github_client import get_issue_state as gh_get_issue_state
 from orchestrator.github_client import get_pr_branch as gh_get_pr_branch
 from orchestrator.github_client import list_issue_page as gh_list_issue_page
 from orchestrator.github_client import list_issues as gh_list_issues
@@ -105,12 +107,14 @@ from orchestrator.instruct import (
     APPROVE_DEFAULT_MESSAGE_SPEC,
     NoLimitWaitError,
     NotNeedsHumanDecisionError,
+    NotUntaggedError,
     PrSelectionRequiredError,
     ReviewMergeError,
     handle_cancel_limit_wait,
     handle_create_issue,
     handle_instruct,
     handle_mark_in_review,
+    handle_mark_todo,
 )
 from orchestrator.issue_meta import (
     InvalidMetaRequestError,
@@ -128,6 +132,7 @@ from orchestrator.issue_plan import (
 from orchestrator.labels import (
     INBOX_LABEL_DEFS,
     STATUS_IN_REVIEW,
+    STATUS_TODO,
     AddLabelFn,
     GetLabelsFn,
     RemoveLabelFn,
@@ -198,6 +203,10 @@ REDISPATCH_PATH = re.compile(
 # 判断待ち→レビュー待ちへのUI操作による変更（issue #274）。ラベル変更のみ。
 MARK_IN_REVIEW_PATH = re.compile(
     r"^/api/projects/(?P<repo>[^/]+/[^/]+)/issues/(?P<issue_number>\d+)/mark-in-review$"
+)
+# タグなし（状態ラベル未付与）issueへのstatus:todo付与（issue #357）。ラベル変更のみ。
+MARK_TODO_PATH = re.compile(
+    r"^/api/projects/(?P<repo>[^/]+/[^/]+)/issues/(?P<issue_number>\d+)/mark-todo$"
 )
 # 利用リミット待ちの自動再開の取り消し（issue #331）。取り消しコメントの投稿のみ。
 LIMIT_WAIT_CANCEL_PATH = re.compile(
@@ -387,6 +396,7 @@ def _make_handler(
     update_issue_meta: UpdateIssueMetaFn,
     sync_worktree: SyncWorktreeFn,
     get_issue_detail: GetIssueDetailFn,
+    get_issue_state: GetIssueStateFn = gh_get_issue_state,
     dashboard_settings: dict[str, float],
     update_execution_settings: UpdateExecutionSettingsFn = cfg_update_execution_settings,
     github_token: str | None = None,
@@ -858,6 +868,14 @@ def _make_handler(
                 self._handle_mark_in_review(
                     mark_in_review_match.group("repo"),
                     int(mark_in_review_match.group("issue_number")),
+                )
+                return
+
+            mark_todo_match = MARK_TODO_PATH.match(self.path)
+            if mark_todo_match:
+                self._handle_mark_todo(
+                    mark_todo_match.group("repo"),
+                    int(mark_todo_match.group("issue_number")),
                 )
                 return
 
@@ -1366,6 +1384,56 @@ def _make_handler(
                 if progress_id:
                     progress_store.clear(progress_id)
 
+        def _handle_mark_todo(self, repo: str, issue_number: int) -> None:
+            if repo not in known_repos:
+                self._send_json(404, {"error": f"未登録のリポジトリです: {repo}"})
+                return
+
+            if not instruct_locks.try_acquire(repo, issue_number):
+                message = f"{repo}#{issue_number} は他の操作を処理中です。しばらくお待ちください"
+                self._send_json(409, {"error": message})
+                return
+
+            progress_id: str | None = None
+            try:
+                try:
+                    payload = self._read_json_body()
+                    progress_id = payload.get("progressId") if isinstance(payload, dict) else None
+                    if not isinstance(progress_id, str):
+                        progress_id = None
+                except ValueError:
+                    progress_id = None
+                on_stage = (
+                    (lambda stage: progress_store.set(progress_id, stage))
+                    if progress_id
+                    else (lambda _stage: None)
+                )
+                try:
+                    handle_mark_todo(
+                        repo,
+                        issue_number,
+                        get_labels=get_labels,
+                        get_issue_state=get_issue_state,
+                        add_label=add_label,
+                        remove_label=remove_label,
+                        on_stage=on_stage,
+                    )
+                except NotUntaggedError as e:
+                    self._send_json(409, {"error": str(e)})
+                    return
+                except subprocess.CalledProcessError as e:
+                    logger.warning("ghコマンドが失敗しました: %s", format_process_error(e))
+                    self._send_json(502, {"error": f"ghコマンドが失敗しました: {e}"})
+                    return
+                finally:
+                    instruct_locks.release(repo, issue_number)
+
+                self._refresh_store()
+                self._send_json(200, {"label": STATUS_TODO})
+            finally:
+                if progress_id:
+                    progress_store.clear(progress_id)
+
         def _handle_cancel_limit_wait(self, repo: str, issue_number: int) -> None:
             if repo not in known_repos:
                 self._send_json(404, {"error": f"未登録のリポジトリです: {repo}"})
@@ -1773,6 +1841,7 @@ def make_server(
     update_issue_meta: UpdateIssueMetaFn = gh_update_issue_meta,
     sync_worktree: SyncWorktreeFn = gh_sync_worktree,
     get_issue_detail: GetIssueDetailFn = gh_get_issue_detail,
+    get_issue_state: GetIssueStateFn = gh_get_issue_state,
     update_execution_settings: UpdateExecutionSettingsFn = cfg_update_execution_settings,
     dashboard_settings: dict[str, float] | None = None,
     github_token: str | None = None,
@@ -1820,6 +1889,7 @@ def make_server(
         update_issue_meta=update_issue_meta,
         sync_worktree=sync_worktree,
         get_issue_detail=get_issue_detail,
+        get_issue_state=get_issue_state,
         update_execution_settings=update_execution_settings,
         github_token=github_token,
         fetch_attachment_fn=fetch_attachment_fn,

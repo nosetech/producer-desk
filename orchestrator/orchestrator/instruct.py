@@ -19,6 +19,7 @@ from orchestrator.github_client import (
     CreateIssueFn,
     CreateIssueWithAttachmentsFn,
     DeleteBranchFn,
+    GetIssueStateFn,
     GetPrBranchFn,
     ListLinkedPrsFn,
     MergePrFn,
@@ -36,6 +37,7 @@ from orchestrator.labels import (
     STATUS_CLOSED,
     STATUS_IN_PROGRESS,
     STATUS_IN_REVIEW,
+    STATUS_LABELS,
     STATUS_NEEDS_HUMAN_DECISION,
     STATUS_TODO,
     AddLabelFn,
@@ -132,6 +134,54 @@ def handle_mark_in_review(
         get_labels=get_labels,
         add_label=add_and_notify,
         remove_label=remove_and_notify,
+    )
+
+
+class NotUntaggedError(RuntimeError):
+    """状態ラベル未付与（タグなし）のOPENなissueでないものをtodoにしようとした場合に送出する。"""
+
+
+def handle_mark_todo(
+    repo: str,
+    issue_number: int,
+    *,
+    get_labels: GetLabelsFn,
+    get_issue_state: GetIssueStateFn,
+    add_label: AddLabelFn,
+    remove_label: RemoveLabelFn,
+    on_stage: OnStageFn = _noop_on_stage,
+) -> None:
+    """タグなし（管理対象外）のissueにUI操作で`status:todo`を付与する（issue #357）。
+
+    人間が明示的にproducer-deskの管理対象へ加えるための操作。ラベル変更のみを行い、
+    AIへの指示コメントの投稿・ディスパッチは行わない。対象は「OPENで、5つの状態ラベルが
+    いずれも無く、`inbox`ラベルも無い」issueに限り、それ以外は`NotUntaggedError`を送出する
+    （状態ラベルは排他的なため付け替えはしない。inbox項目は昇格フローが正）。
+    """
+    current = get_labels(repo, issue_number)
+    if current & STATUS_LABELS:
+        raise NotUntaggedError(
+            f"{repo}#{issue_number} には既に状態ラベルが付与されているため、todoにできません"
+        )
+    if INBOX_LABEL in current:
+        raise NotUntaggedError(
+            f"{repo}#{issue_number} はinbox項目のため、todoにできません"
+            "（昇格で管理対象にしてください）"
+        )
+    if get_issue_state(repo, issue_number) != "OPEN":
+        raise NotUntaggedError(f"{repo}#{issue_number} はクローズ済みのため、todoにできません")
+
+    def add_and_notify(r: str, n: int, label: str) -> None:
+        add_label(r, n, label)
+        on_stage("add")
+
+    transition_label(
+        repo,
+        issue_number,
+        STATUS_TODO,
+        get_labels=get_labels,
+        add_label=add_and_notify,
+        remove_label=remove_label,
     )
 
 

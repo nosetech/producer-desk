@@ -5,6 +5,7 @@ import {
   FILTER_ORPHAN,
   buildFilterOptions,
   buildMetaFilterOptions,
+  canMarkTodo,
   filterByMeta,
   filterStatusKey,
   issueFooterText,
@@ -218,5 +219,24 @@ describe("issueFooterText", () => {
       text: "12 件を表示（取得済み 50 / 93 件） · 完了 93 件は非表示",
       note: " · 取得済みの issue のみ絞り込み中",
     });
+  });
+});
+
+describe("canMarkTodo", () => {
+  it("OPENで状態ラベルが無いissueだけが対象", () => {
+    expect(canMarkTodo(issue({ label: null, state: "OPEN" }))).toBe(true);
+  });
+
+  it("状態ラベル付き・クローズ済みは対象外", () => {
+    expect(canMarkTodo(issue({ label: "status:todo", state: "OPEN" }))).toBe(
+      false,
+    );
+    expect(
+      canMarkTodo(issue({ label: "status:in-progress", state: "OPEN" })),
+    ).toBe(false);
+    expect(canMarkTodo(issue({ label: "status:closed", state: "CLOSED" }))).toBe(
+      false,
+    );
+    expect(canMarkTodo(issue({ label: null, state: "CLOSED" }))).toBe(false);
   });
 });
