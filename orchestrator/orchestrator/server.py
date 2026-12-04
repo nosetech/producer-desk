@@ -396,7 +396,7 @@ def _make_handler(
     update_issue_meta: UpdateIssueMetaFn,
     sync_worktree: SyncWorktreeFn,
     get_issue_detail: GetIssueDetailFn,
-    get_issue_state: GetIssueStateFn = gh_get_issue_state,
+    get_issue_state: GetIssueStateFn,
     dashboard_settings: dict[str, float],
     update_execution_settings: UpdateExecutionSettingsFn = cfg_update_execution_settings,
     github_token: str | None = None,

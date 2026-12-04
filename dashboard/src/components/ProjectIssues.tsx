@@ -263,6 +263,9 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   const [columns, setColumns] = useState<ColumnWidths>(DEFAULT_COLUMN_WIDTHS);
   const columnsRef = useRef(columns);
   columnsRef.current = columns;
+  // 「todoにする」の表示で操作列を広げているときの最小幅（issue #357）。列幅の変更は
+  // 表示中の幅を基準にし、拡幅分は保存値に含めない。
+  const actionsMinRef = useRef(0);
   const listPanelRef = useRef<HTMLDivElement>(null);
   const [refreshing, setRefreshing] = useState(false);
   // 「返信する」押下後、引用用のコメント・本文を取得中のissue番号（issue #231）。
@@ -450,17 +453,23 @@ export default function ProjectIssues({ repo }: { repo: string }) {
         const handle = e.currentTarget;
         handle.setPointerCapture(e.pointerId);
         const startX = e.clientX;
-        const startWidth = columnsRef.current[key];
+        const display = () =>
+          withMinActionsWidth(columnsRef.current, actionsMinRef.current);
+        const startWidth = display()[key];
         const containerWidth = listPanelRef.current?.clientWidth ?? 0;
         // 左端のハンドルは左へ動かすほど列が広がる（タイトル列が縮む）。
         const sign = edge === "right" ? 1 : -1;
         const onMove = (ev: PointerEvent) => {
-          const next = resizeColumn(
-            columnsRef.current,
+          const resized = resizeColumn(
+            display(),
             key,
             startWidth + sign * (ev.clientX - startX),
             containerWidth,
           );
+          const next =
+            key === "actions"
+              ? resized
+              : { ...resized, actions: columnsRef.current.actions };
           columnsRef.current = next;
           setColumns(next);
         };
@@ -582,9 +591,8 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   const metaSelected = selMilestones.length + selTags.length > 0;
   const rows = filterByMeta(statusRows, selMilestones, selTags, metaMode);
   // 「todoにする」を出す行があるときだけ、PC幅の操作列を広げる（issue #357）。
-  const listColumns = rows.some(canMarkTodo)
-    ? withMinActionsWidth(columns, MARK_TODO_ACTIONS_WIDTH)
-    : columns;
+  actionsMinRef.current = rows.some(canMarkTodo) ? MARK_TODO_ACTIONS_WIDTH : 0;
+  const listColumns = withMinActionsWidth(columns, actionsMinRef.current);
   const toggleMilestone = (m: string) => {
     setMetaNotice(null);
     if (selMilestones.includes(m)) {
