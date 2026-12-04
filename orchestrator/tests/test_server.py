@@ -24,6 +24,7 @@ from orchestrator.config import EXECUTION_MODE_CLAUDE_CODE, EXECUTION_MODE_LITEL
 from orchestrator.dispatch_queue import DispatchQueue
 from orchestrator.github_client import IssuePage
 from orchestrator.labels import (
+    INBOX_LABEL,
     STATUS_CLOSED,
     STATUS_IN_PROGRESS,
     STATUS_IN_REVIEW,
@@ -2585,6 +2586,145 @@ def test_mark_in_review_rejects_non_decision_issue_and_unknown_repo() -> None:
         status, _ = _post(server, "/api/projects/nosetech/unknown/issues/1/mark-in-review", {})
         assert status == 404
     finally:
+        server.shutdown()
+
+
+def _mark_todo_server(labels: FakeLabels, states: dict[int, str] | None = None, **kwargs):
+    dispatch_queue, calls, _ = _recording_dispatch_queue()
+    comments = FakeComments()
+    server, _ = _run_server(
+        StateStore(),
+        projects=[PROJECT_A],
+        dispatch_queue=dispatch_queue,
+        get_labels=labels.get_labels,
+        add_label=labels.add_label,
+        remove_label=labels.remove_label,
+        get_issue_state=lambda repo, n: (states or {}).get(n, "OPEN"),
+        post_comment=comments.post_comment,
+        **kwargs,
+    )
+    return server, calls, comments
+
+
+def test_mark_todo_adds_status_todo_without_comment_or_dispatch() -> None:
+    """issue #357: status:todo付与はラベル変更のみ（コメント・ディスパッチなし）。"""
+    labels = FakeLabels(initial={1: {"enhancement"}})
+    server, calls, comments = _mark_todo_server(labels)
+    try:
+        path = "/api/projects/nosetech/project-a/issues/1/mark-todo"
+        status, body = _post(server, path, {})
+        assert status == 200
+        assert body == {"label": STATUS_TODO}
+        assert labels.labels_by_issue[1] == {"enhancement", STATUS_TODO}
+        assert comments.posted == []
+        assert calls == []
+        # 状態ラベルが付いたため再実行は拒否される
+        status, _ = _post(server, path, {})
+        assert status == 409
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("initial", "state"),
+    [
+        ({STATUS_IN_PROGRESS}, "OPEN"),
+        ({STATUS_CLOSED}, "CLOSED"),
+        (set(), "CLOSED"),
+        ({INBOX_LABEL, "bug"}, "OPEN"),
+    ],
+)
+def test_mark_todo_rejects_non_untagged_issue(initial: set[str], state: str) -> None:
+    labels = FakeLabels(initial={1: set(initial)})
+    server, _, _ = _mark_todo_server(labels, {1: state})
+    try:
+        status, body = _post(server, "/api/projects/nosetech/project-a/issues/1/mark-todo", {})
+        assert status == 409
+        assert "error" in body
+        assert labels.labels_by_issue[1] == initial
+    finally:
+        server.shutdown()
+
+
+def test_mark_todo_unknown_repo_returns_404() -> None:
+    labels = FakeLabels(initial={1: set()})
+    server, _, _ = _mark_todo_server(labels)
+    try:
+        status, _ = _post(server, "/api/projects/nosetech/unknown/issues/1/mark-todo", {})
+        assert status == 404
+    finally:
+        server.shutdown()
+
+
+def test_mark_todo_read_only_returns_403() -> None:
+    labels = FakeLabels(initial={1: set()})
+    server, _, _ = _mark_todo_server(labels, read_only=True)
+    try:
+        status, _ = _post(server, "/api/projects/nosetech/project-a/issues/1/mark-todo", {})
+        assert status == 403
+        assert labels.labels_by_issue[1] == set()
+    finally:
+        server.shutdown()
+
+
+def test_mark_todo_returns_502_when_gh_fails() -> None:
+    labels = FakeLabels(initial={1: set()})
+
+    def failing_add(repo: str, issue_number: int, label: str) -> None:
+        raise subprocess.CalledProcessError(1, ["gh"], stderr="boom")
+
+    dispatch_queue, _, _ = _recording_dispatch_queue()
+    server, _ = _run_server(
+        StateStore(),
+        projects=[PROJECT_A],
+        dispatch_queue=dispatch_queue,
+        get_labels=labels.get_labels,
+        add_label=failing_add,
+        remove_label=labels.remove_label,
+        get_issue_state=lambda repo, n: "OPEN",
+    )
+    try:
+        status, _ = _post(server, "/api/projects/nosetech/project-a/issues/1/mark-todo", {})
+        assert status == 502
+    finally:
+        server.shutdown()
+
+
+def test_mark_todo_rejects_while_other_operation_in_flight() -> None:
+    """同一issueの他操作（instruct等）の処理中は409（InstructInFlightLocks共有）。"""
+    labels = FakeLabels(initial={1: set()})
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_state(repo: str, n: int) -> str:
+        entered.set()
+        release.wait(5)
+        return "OPEN"
+
+    dispatch_queue, _, _ = _recording_dispatch_queue()
+    server, _ = _run_server(
+        StateStore(),
+        projects=[PROJECT_A],
+        dispatch_queue=dispatch_queue,
+        get_labels=labels.get_labels,
+        add_label=labels.add_label,
+        remove_label=labels.remove_label,
+        get_issue_state=blocking_state,
+    )
+    path = "/api/projects/nosetech/project-a/issues/1/mark-todo"
+    results: list[int] = []
+    worker = threading.Thread(target=lambda: results.append(_post(server, path, {})[0]))
+    try:
+        worker.start()
+        assert entered.wait(5)
+        status, _ = _post(server, path, {})
+        assert status == 409
+        release.set()
+        worker.join(5)
+        assert results == [200]
+        assert labels.labels_by_issue[1] == {STATUS_TODO}
+    finally:
+        release.set()
         server.shutdown()
 
 

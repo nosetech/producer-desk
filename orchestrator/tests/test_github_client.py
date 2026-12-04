@@ -15,6 +15,7 @@ from orchestrator.github_client import (
     delete_branch,
     ensure_labels,
     get_issue_detail,
+    get_issue_state,
     get_pr_branch,
     get_pr_status_check_rollup,
     is_transient_gh_error,
@@ -892,3 +893,12 @@ def test_list_issues_does_not_retry_permanent_error() -> None:
 )
 def test_is_transient_gh_error(error: BaseException, expected: bool) -> None:
     assert is_transient_gh_error(error) is expected
+
+
+def test_get_issue_state_returns_state() -> None:
+    run = _fake_run_raw({"state": "CLOSED"})
+
+    assert get_issue_state("nosetech/project-a", 3, run=run) == "CLOSED"
+    cmd = run.calls[0]
+    assert cmd[:3] == ["gh", "issue", "view"]
+    assert cmd[-2:] == ["--json", "state"]

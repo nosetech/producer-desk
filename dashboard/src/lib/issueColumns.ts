@@ -112,6 +112,22 @@ export function saveColumnWidths(widths: ColumnWidths): void {
   }
 }
 
+/**
+ * 「todoにする」（issue #357）を表示する行があるときの操作列の幅。返信・状態チェックと
+ * 3つ並べるため、デザイン（`feature/issue-357-mark-todo`の`COLS_WIDE`）と同じ240pxに広げる。
+ */
+export const MARK_TODO_ACTIONS_WIDTH = 240;
+
+/** 操作列を最低`minActions`pxに広げた列幅を返す（ユーザーが更に広げていればそのまま）。 */
+export function withMinActionsWidth(
+  widths: ColumnWidths,
+  minActions: number,
+): ColumnWidths {
+  return widths.actions >= minActions
+    ? widths
+    : { ...widths, actions: minActions };
+}
+
 export function columnsToTemplate(widths: ColumnWidths): string {
   return `${CHECKBOX_COLUMN_WIDTH}px ${widths.number}px minmax(0, 1fr) ${widths.status}px ${widths.comments}px ${widths.updated}px ${widths.actions}px`;
 }
