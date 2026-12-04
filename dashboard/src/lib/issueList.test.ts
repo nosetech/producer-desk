@@ -234,9 +234,9 @@ describe("canMarkTodo", () => {
     expect(
       canMarkTodo(issue({ label: "status:in-progress", state: "OPEN" })),
     ).toBe(false);
-    expect(canMarkTodo(issue({ label: "status:closed", state: "CLOSED" }))).toBe(
-      false,
-    );
+    expect(
+      canMarkTodo(issue({ label: "status:closed", state: "CLOSED" })),
+    ).toBe(false);
     expect(canMarkTodo(issue({ label: null, state: "CLOSED" }))).toBe(false);
   });
 });

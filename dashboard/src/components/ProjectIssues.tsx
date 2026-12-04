@@ -6,7 +6,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   fetchIssueDetail,
   fetchProjectIssuesPage,
+  HttpError,
   patchIssuesMeta,
+  postMarkTodo,
   postRefreshProject,
 } from "@/lib/api";
 import {
@@ -23,6 +25,7 @@ import {
   FILTER_ORPHAN,
   buildFilterOptions,
   buildMetaFilterOptions,
+  canMarkTodo,
   filterByMeta,
   filterIssues,
   filterStatusKey,
@@ -46,13 +49,16 @@ import { BulkBar, IssueMetaCell, WarnTriangle } from "./BulkEdit";
 import { MetaFilter } from "./MetaFilter";
 import {
   DEFAULT_COLUMN_WIDTHS,
+  MARK_TODO_ACTIONS_WIDTH,
   columnsToTemplate,
   loadColumnWidths,
   resizeColumn,
   saveColumnWidths,
   type ColumnWidths,
   type ResizableColumn,
+  withMinActionsWidth,
 } from "@/lib/issueColumns";
+import { MarkTodoButton, MarkTodoDialog } from "./MarkTodo";
 import { shortRepoName } from "@/lib/projectStatus";
 import {
   ariaKeyShortcuts,
@@ -261,6 +267,14 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   const [refreshing, setRefreshing] = useState(false);
   // 「返信する」押下後、引用用のコメント・本文を取得中のissue番号（issue #231）。
   const [replyLoading, setReplyLoading] = useState<ReadonlySet<number>>(
+    () => new Set(),
+  );
+  // 「todoにする」（issue #357）の確認ダイアログ対象と、status:todoを付与中のissue番号。
+  const [markTodoTarget, setMarkTodoTarget] = useState<{
+    number: number;
+    title: string;
+  } | null>(null);
+  const [markTodoBusy, setMarkTodoBusy] = useState<ReadonlySet<number>>(
     () => new Set(),
   );
   const requestSeq = useRef(0);
@@ -567,6 +581,10 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   );
   const metaSelected = selMilestones.length + selTags.length > 0;
   const rows = filterByMeta(statusRows, selMilestones, selTags, metaMode);
+  // 「todoにする」を出す行があるときだけ、PC幅の操作列を広げる（issue #357）。
+  const listColumns = rows.some(canMarkTodo)
+    ? withMinActionsWidth(columns, MARK_TODO_ACTIONS_WIDTH)
+    : columns;
   const toggleMilestone = (m: string) => {
     setMetaNotice(null);
     if (selMilestones.includes(m)) {
@@ -636,6 +654,49 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     setCursorNum((c) => relocateCursor(c, prev, next));
     prevOrderRef.current = next;
   }, [orderKey]);
+
+  /**
+   * タグなしissueに`status:todo`を付与する（issue #357）。ラベル変更のみ。成功後は一覧を
+   * 再取得して状態バッジを更新し、失敗時は一括変更と同じ行の失敗表示＋Toastで通知する。
+   */
+  const closeMarkTodo = useCallback(() => setMarkTodoTarget(null), []);
+
+  const runMarkTodo = async (issueNumber: number) => {
+    const label = `${shortRepoName(repo)} #${issueNumber}`;
+    setMarkTodoTarget(null);
+    setMarkTodoBusy((prev) => new Set(prev).add(issueNumber));
+    setFailMap((prev) => {
+      if (!(issueNumber in prev)) return prev;
+      const next = { ...prev };
+      delete next[issueNumber];
+      return next;
+    });
+    try {
+      await postMarkTodo(repo, issueNumber);
+      showToast(`${label} に status:todo を付与しました`);
+      await fetchIssues("manual");
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "不明なエラー";
+      const readOnly = e instanceof HttpError && e.status === 403;
+      setFailMap((prev) => ({
+        ...prev,
+        [issueNumber]: readOnly
+          ? "読み取り専用モードのため、status:todo を付与できませんでした"
+          : `status:todo を付与できませんでした（${message}）`,
+      }));
+      showToast(
+        `${readOnly ? "読み取り専用モードのため、" : ""}${label} を todo に変更できませんでした。`,
+        false,
+        true,
+      );
+    } finally {
+      setMarkTodoBusy((prev) => {
+        const next = new Set(prev);
+        next.delete(issueNumber);
+        return next;
+      });
+    }
+  };
 
   // ショートカットガイドの`Enter`: カーソル行で効くときは強調、効かない行では薄くする。
   const enterHint: EnterHint =
@@ -1035,7 +1096,9 @@ export default function ProjectIssues({ repo }: { repo: string }) {
         className={styles.listPanel}
         ref={listPanelRef}
         style={
-          { "--issue-cols": columnsToTemplate(columns) } as React.CSSProperties
+          {
+            "--issue-cols": columnsToTemplate(listColumns),
+          } as React.CSSProperties
         }
       >
         <div className={styles.toolbar}>
@@ -1483,6 +1546,17 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                 const reply = () =>
                   openReplyWithQuote(issue.number, issue.title);
                 const replyBusy = replyLoading.has(issue.number);
+                const markTodo = canMarkTodo(issue) && (
+                  <MarkTodoButton
+                    busy={markTodoBusy.has(issue.number)}
+                    onClick={() =>
+                      setMarkTodoTarget({
+                        number: issue.number,
+                        title: issue.title,
+                      })
+                    }
+                  />
+                );
                 const job = findIssueJob(jobs, repo, issue.number);
                 return (
                   <div key={issue.number} className={styles.item}>
@@ -1535,6 +1609,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                             </span>
                             <div className={styles.replyCell}>
                               {!done && iconTrigger(14)}
+                              {markTodo}
                               <button
                                 type="button"
                                 className={`${styles.replyBtn} ${styles.enterHost}`}
@@ -1605,22 +1680,24 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                                 <CommentIcon size={13} />
                                 {issue.comments_count}
                               </span>
-                              <span className={styles.cardSpacer} />
-                              {!done && iconTrigger(15)}
-                              <button
-                                type="button"
-                                className={`${styles.replyBtn} ${styles.enterHost}`}
-                                onClick={reply}
-                                disabled={replyBusy}
-                                data-shortcut-enter=""
-                                aria-keyshortcuts={
-                                  isCursor ? "Enter" : undefined
-                                }
-                              >
-                                <ReplyIcon size={14} />
-                                返信する
-                                {isCursor && <EnterKbd />}
-                              </button>
+                              <div className={styles.cardActions}>
+                                {!done && iconTrigger(15)}
+                                {markTodo}
+                                <button
+                                  type="button"
+                                  className={`${styles.replyBtn} ${styles.enterHost}`}
+                                  onClick={reply}
+                                  disabled={replyBusy}
+                                  data-shortcut-enter=""
+                                  aria-keyshortcuts={
+                                    isCursor ? "Enter" : undefined
+                                  }
+                                >
+                                  <ReplyIcon size={14} />
+                                  返信する
+                                  {isCursor && <EnterKbd />}
+                                </button>
+                              </div>
                             </div>
                           </div>
                           {job && (
@@ -1650,6 +1727,15 @@ export default function ProjectIssues({ repo }: { repo: string }) {
           </>
         )}
       </div>
+
+      {markTodoTarget && (
+        <MarkTodoDialog
+          label={`${shortRepoName(repo)} #${markTodoTarget.number}`}
+          title={markTodoTarget.title}
+          onOk={() => void runMarkTodo(markTodoTarget.number)}
+          onCancel={closeMarkTodo}
+        />
+      )}
 
       <ShortcutGuide
         hasSelection={selectedNums.size > 0}
