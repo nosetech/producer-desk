@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { blurAfterPointerClick } from "@/lib/blurAfterPointerClick";
 import { fetchDispatchStatus, postRedispatch } from "@/lib/api";
 import { DIAG_META, TONE_VARS } from "@/lib/dispatchDiagnosis";
 import type { StageDef } from "@/lib/stageProgress";
@@ -350,6 +351,8 @@ export function useDispatchDiagnosis({
                       href={status.pending_comment_url}
                       target="_blank"
                       rel="noreferrer"
+                      onClick={blurAfterPointerClick}
+                      onAuxClick={blurAfterPointerClick}
                       className={styles.commentLink}
                       title="GitHubで開く"
                       aria-label="コメントをGitHubで開く"
