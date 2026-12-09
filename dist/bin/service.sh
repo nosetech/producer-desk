@@ -161,6 +161,7 @@ run_service() {
                 > >(start_log_rotator "${LOG_DIR}/orchestrator.stderr.log") 2>&1
             ;;
         dashboard)
+            require_node_version || exit 1
             cd "${DASHBOARD_DIR}"
             export NODE_ENV=production
             export PORT="${DASHBOARD_PORT}"

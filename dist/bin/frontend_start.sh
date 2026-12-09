@@ -25,6 +25,8 @@ check_not_running "dashboard" "${DASHBOARD_PID_FILE}" "frontend_stop.sh"
 mkdir -p "${LOG_DIR}"
 
 load_config || exit 1
+# node server.js の前にNode.jsのバージョンを確認する（issue #367）
+require_node_version || exit 1
 # ps上のプロセス名（issue #332）。空文字を明示した場合は上書きしない（nodeのまま）
 # ため、:= ではなく = で未設定時のみ既定値にする。
 : "${DASHBOARD_PROCESS_NAME=producer-desk-dashboard}"
