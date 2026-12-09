@@ -25,6 +25,9 @@ check_not_running "dashboard" "${DASHBOARD_PID_FILE}" "frontend_stop.sh"
 mkdir -p "${LOG_DIR}"
 load_dev_env
 
+# npm ci・ビルドに入る前にNode.jsのバージョンを確認する（issue #367）
+require_node_version || exit 1
+
 : "${ORCHESTRATOR_PORT:=8787}"
 : "${DASHBOARD_PORT:=3000}"
 : "${ORCHESTRATOR_URL:=http://127.0.0.1:${ORCHESTRATOR_PORT}}"

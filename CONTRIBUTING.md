@@ -28,7 +28,7 @@ dist/           配布パッケージ（tarball）向けレイアウト。開発
 
 ### 前提
 
-- Node.js 20以降
+- Node.js 20以降（`node -v`で確認。`PATH`上に古いNodeが先にあると、起動スクリプトがエラーで停止する）
 - Python 3.11以降
 - [GitHub CLI (`gh`)](https://cli.github.com/) がインストール済みで `gh auth login` 済みであること
 

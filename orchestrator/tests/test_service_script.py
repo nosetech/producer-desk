@@ -146,3 +146,70 @@ def test_service_install_fails_when_manually_running(root: Path, tmp_path: Path)
     assert result.returncode == 1
     if os.uname().sysname == "Darwin":
         assert "stop.sh" in result.stderr
+
+
+def _fake_node(tmp_path: Path, version: str) -> Path:
+    d = tmp_path / "fakenode"
+    d.mkdir(exist_ok=True)
+    f = d / "node"
+    f.write_text(f'#!/bin/bash\n[ "$1" = -v ] && echo {version}\nexit 0\n', encoding="utf-8")
+    f.chmod(0o755)
+    return d
+
+
+def _run_require_node(script: str, fake: Path | None, tmp_path: Path):
+    """proc.sh / lib.sh の require_node_version だけを呼び出して結果を返す。"""
+    path = f"{fake}:/usr/bin:/bin" if fake is not None else "/nonexistent"
+    cmd = (
+        'ROOT_DIR=/x REPO_ROOT=/x SCRIPT_TAG=t; err(){ echo "$*" >&2; }; '
+        f'source "{script}"; require_node_version'
+    )
+    return subprocess.run(
+        ["/bin/bash", "-c", cmd],
+        capture_output=True,
+        text=True,
+        env={"PATH": path},
+        cwd=tmp_path,
+    )
+
+
+SCRIPTS_WITH_NODE_CHECK = [
+    DIST_BIN / "lib.sh",
+    DIST_BIN.parents[1] / "bin" / "proc.sh",
+]
+
+
+@pytest.mark.parametrize(
+    "script", SCRIPTS_WITH_NODE_CHECK, ids=lambda p: p.parent.name + "/" + p.name
+)
+def test_require_node_version_rejects_old_node(script: Path, tmp_path: Path):
+    result = _run_require_node(str(script), _fake_node(tmp_path, "v18.16.0"), tmp_path)
+    assert result.returncode == 1
+    assert "v18.16.0" in result.stderr
+    assert str(tmp_path / "fakenode" / "node") in result.stderr
+
+
+@pytest.mark.parametrize(
+    "script", SCRIPTS_WITH_NODE_CHECK, ids=lambda p: p.parent.name + "/" + p.name
+)
+@pytest.mark.parametrize("version", ["v20.0.0", "v22.11.0", "v24.2.0"])
+def test_require_node_version_accepts_supported_node(script: Path, version: str, tmp_path: Path):
+    result = _run_require_node(str(script), _fake_node(tmp_path, version), tmp_path)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "script", SCRIPTS_WITH_NODE_CHECK, ids=lambda p: p.parent.name + "/" + p.name
+)
+def test_require_node_version_fails_without_node(script: Path, tmp_path: Path):
+    result = _run_require_node(str(script), None, tmp_path)
+    assert result.returncode == 1
+    assert "node が見つかりません" in result.stderr
+
+
+def test_dist_frontend_start_stops_on_old_node(root: Path, tmp_path: Path):
+    # load_config（projects.yamlあり）を通過した後、node確認で停止し、PIDファイルを作らない
+    result = _run(root, "frontend_start.sh", fake=_fake_node(tmp_path, "v18.16.0"))
+    assert result.returncode == 1
+    assert "Node.js 20以降が必要" in result.stderr
+    assert not (root / "logs" / "dashboard.pid").exists()

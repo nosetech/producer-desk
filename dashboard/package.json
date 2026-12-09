@@ -2,6 +2,9 @@
   "name": "dashboard",
   "version": "1.8.0",
   "private": true,
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "next dev",
     "dev:lan": "next dev --hostname \"$LAN_IP\"",

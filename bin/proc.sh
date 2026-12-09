@@ -98,3 +98,26 @@ stop_process() {
     rm -f "${pid_file}"
     log "${name} を停止しました"
 }
+
+# dashboard（Next.js 15）の実行に必要なNode.jsの最低メジャーバージョン（issue #367）。
+# dashboard/package.json の engines.node・.node-version・README等の記載と揃えること。
+REQUIRED_NODE_MAJOR=20
+
+# PATH上のnodeがREQUIRED_NODE_MAJOR以上か確認する。満たさない場合は、使われている
+# nodeのパス・バージョンを示して非0を返す（npm run build 等で分かりにくいエラーに
+# なるのを避けるため、ビルド・起動の前に呼ぶ）。
+require_node_version() {
+    local node_path node_version major
+    if ! node_path="$(command -v node)"; then
+        err "node が見つかりません。Node.js ${REQUIRED_NODE_MAJOR}以降をインストールし、PATHを通してください。"
+        return 1
+    fi
+    node_version="$("${node_path}" -v 2>/dev/null || true)"
+    major="${node_version#v}"
+    major="${major%%.*}"
+    if ! [[ "${major}" =~ ^[0-9]+$ ]] || [ "${major}" -lt "${REQUIRED_NODE_MAJOR}" ]; then
+        err "Node.js ${REQUIRED_NODE_MAJOR}以降が必要ですが、PATH上のnodeは ${node_version:-バージョン不明}（${node_path}）です。"
+        err "nodenv/nvm等で${REQUIRED_NODE_MAJOR}以降を有効にするか、古いnodeより前にNode.js ${REQUIRED_NODE_MAJOR}以降のディレクトリがPATHに来るようにしてから再実行してください。"
+        return 1
+    fi
+}
