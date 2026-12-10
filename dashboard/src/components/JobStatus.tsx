@@ -25,6 +25,10 @@ const HEADING: Record<Job["kind"], { running: string; failed: string }> = {
     running: "自動再開を取り消し中",
     failed: "自動再開の取り消しに失敗しました",
   },
+  meta: {
+    running: "マイルストーン・ラベルを変更中",
+    failed: "マイルストーン・ラベルの変更に失敗しました",
+  },
 };
 
 export function ErrorIcon({ size = 15 }: { size?: number }) {

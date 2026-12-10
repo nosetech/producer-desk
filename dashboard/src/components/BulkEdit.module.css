@@ -25,36 +25,6 @@
   }
 }
 
-@keyframes omSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes omDash {
-  0% {
-    stroke-dasharray: 2 200;
-    stroke-dashoffset: 0;
-  }
-  50% {
-    stroke-dasharray: 90 200;
-    stroke-dashoffset: -30;
-  }
-  100% {
-    stroke-dasharray: 2 200;
-    stroke-dashoffset: -125;
-  }
-}
-
-.spinner {
-  flex: none;
-  animation: omSpin 1.5s linear infinite;
-}
-
-.spinnerArc {
-  animation: omDash 1.5s linear infinite;
-}
-
 .catcher {
   position: fixed;
   inset: 0;
@@ -565,6 +535,60 @@
 .metaBtnOpen {
   border-color: var(--accent-blue);
   background: var(--accent-blue-bg);
+}
+
+/* 変更中・変更に失敗（issue #364）。既存のチップは薄くして残し、行の高さは変えない。 */
+.metaBtnLocked,
+.metaBtnLocked:hover:not(:disabled) {
+  flex-wrap: nowrap;
+  border-color: transparent;
+  background: transparent;
+  cursor: default;
+}
+
+.metaBtnLocked > :not(.jobChip) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  opacity: 0.45;
+}
+
+.jobChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 0 7px;
+  border-radius: 10px;
+  border: 1px solid;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.jobChipRun {
+  border-color: var(--accent-blue);
+  background: var(--accent-blue-bg);
+  color: var(--accent-blue);
+}
+
+.jobChipFail {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+@keyframes jobSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.jobSpin {
+  flex: none;
+  animation: jobSpin 1s linear infinite;
 }
 
 .addChip {

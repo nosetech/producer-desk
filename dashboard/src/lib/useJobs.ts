@@ -6,6 +6,7 @@ import {
   canStartJob,
   failureMessage,
   issueKey,
+  JobFailure,
   removeJob,
   updateJob,
   type Job,
@@ -18,8 +19,10 @@ const POLL_INTERVAL_MS = 250;
 export interface JobSpec {
   kind: JobKind;
   repo: string;
-  /** 新規作成ではundefined。 */
+  /** 新規作成・一括操作ではundefined。 */
   number?: number;
+  /** 一括操作の対象issue番号（issue #364）。 */
+  numbers?: number[];
   title: string;
   stages: StageDef[];
   /** 実際の処理。progressIdはサーバのon_stage進捗ポーリングに使う。 */
@@ -34,14 +37,15 @@ export interface JobSpec {
 let newJobSeq = 0;
 
 /**
- * 承認・マージ・返信・新規作成を、パネルやダイアログを塞がずバックグラウンドで実行する
+ * 承認・マージ・返信・新規作成・マイルストーン/ラベル変更を、パネルやダイアログを塞がず
+ * バックグラウンドで実行する
  * （issue #212）。ジョブはissue単位で独立しており、別プロジェクトの操作を妨げない。
  */
 export function useJobs({
   showToast,
   onSettled,
 }: {
-  showToast: (text: string, isError?: boolean) => void;
+  showToast: (text: string, isError?: boolean, isWarn?: boolean) => void;
   onSettled: () => Promise<void>;
 }) {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -62,6 +66,10 @@ export function useJobs({
         updateJob(jobsRef.current, key, {
           status: "running",
           errorMessage: undefined,
+          failedNumbers: undefined,
+          // 一部失敗の再試行では対象が失敗分に変わる（issue #364）。
+          numbers: spec.numbers,
+          title: spec.title,
           polledStage: null,
           progressId,
         }),
@@ -81,13 +89,21 @@ export function useJobs({
             return;
           }
           const job = jobsRef.current.find((j) => j.key === key);
+          const failure = e instanceof JobFailure ? e : null;
+          if (failure) specs.current.set(key, failure.retry);
           commit(
             updateJob(jobsRef.current, key, {
               status: "error",
               errorMessage: e instanceof Error ? e.message : undefined,
+              failedNumbers: failure?.failedNumbers,
             }),
           );
-          showToast(failureMessage(job ?? spec), true);
+          if (!failure) {
+            showToast(failureMessage(job ?? spec), true);
+            return;
+          }
+          showToast(failure.toast, false, true);
+          if (failure.changed) return onSettled();
         });
     },
     [commit, showToast, onSettled],
@@ -96,11 +112,12 @@ export function useJobs({
   /** 同一issueに実行中・失敗中の操作がある場合は開始せずfalseを返す。 */
   const startJob = useCallback(
     (spec: JobSpec): boolean => {
-      if (!canStartJob(jobsRef.current, spec.repo, spec.number)) return false;
+      if (!canStartJob(jobsRef.current, spec.repo, spec.number, spec.numbers))
+        return false;
       const key =
         spec.number !== undefined
           ? issueKey(spec.repo, spec.number)
-          : `new:${spec.repo}:${++newJobSeq}`;
+          : `${spec.kind}:${spec.repo}:${++newJobSeq}`;
       specs.current.set(key, spec);
       commit([
         ...jobsRef.current,
@@ -109,6 +126,7 @@ export function useJobs({
           kind: spec.kind,
           repo: spec.repo,
           number: spec.number,
+          numbers: spec.numbers,
           title: spec.title,
           stages: spec.stages,
           status: "running",

@@ -114,8 +114,6 @@ export function buildMetaInput(
 }
 
 export interface MetaOutcome {
-  /** 適用後も選択に残す番号（失敗分のみ）。 */
-  remaining: Set<number>;
   /** 通知文。 */
   message: string;
   /** 一部でも失敗したか。 */
@@ -126,7 +124,6 @@ export function summarizeMetaResult(result: IssuesMetaResult): MetaOutcome {
   const ok = result.succeeded.length;
   const ng = result.failed.length;
   return {
-    remaining: new Set(result.failed.map((f) => f.number)),
     hasFailure: ng > 0,
     message: ng === 0 ? `${ok}件を更新しました` : `${ok}件成功・${ng}件失敗`,
   };

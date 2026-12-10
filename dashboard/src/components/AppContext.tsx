@@ -16,6 +16,7 @@ import type {
 import type { IssueCounts } from "@/lib/types";
 import type { Job } from "@/lib/jobs";
 import type { JobSpec } from "@/lib/useJobs";
+import type { IssueFails } from "@/lib/metaJob";
 
 export interface AppContextValue {
   state: AggregatedState;
@@ -24,11 +25,17 @@ export interface AppContextValue {
   error: string | null;
   /** config/projects.yamlのタイミング系設定（issue #201）。取得前・失敗時は従来の固定値。 */
   settings: DashboardSettings;
-  /** 実行中・失敗中の操作（承認・マージ・返信・新規作成）。issue単位で独立（issue #212）。 */
+  /** 実行中・失敗中の操作（承認・マージ・返信・新規作成・メタ変更）。issue単位で独立（issue #212）。 */
   jobs: Job[];
   startJob: (spec: JobSpec) => boolean;
   retryJob: (key: string) => void;
   dismissJob: (key: string) => void;
+  /** issue一覧で更新に失敗した行のエラー。プロジェクト切替をまたいで保持する（issue #364）。 */
+  issueFails: IssueFails;
+  updateIssueFails: (
+    repo: string,
+    update: (prev: Readonly<Record<number, string>>) => Record<number, string>,
+  ) => void;
   refresh: () => Promise<void>;
   refreshProjects: () => Promise<void>;
   /** 指示操作・承認・新規issue作成の成功後に呼ぶ。issue一覧キャッシュを破棄してから`refresh()`する。 */

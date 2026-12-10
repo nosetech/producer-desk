@@ -9,6 +9,7 @@ import {
 } from "@/lib/issueMeta";
 import type { MilestoneChange, ProjectIssue } from "@/lib/types";
 import { issueTags } from "@/lib/issueList";
+import type { Job } from "@/lib/jobs";
 import { FlagIcon, IssueMeta, TagIcon, tagDotColor } from "./MetaFilter";
 import styles from "./BulkEdit.module.css";
 
@@ -60,38 +61,6 @@ export const WarnTriangle = ({ size }: { size: number }) => (
     <path d="M12 9v4M12 17h.01" />
   </Svg>
 );
-
-function ApplySpinner() {
-  return (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 42 42"
-      aria-hidden="true"
-      className={styles.spinner}
-    >
-      <circle
-        cx="21"
-        cy="21"
-        r="17"
-        fill="none"
-        stroke="rgba(255,255,255,.32)"
-        strokeWidth="5"
-      />
-      <circle
-        cx="21"
-        cy="21"
-        r="17"
-        fill="none"
-        stroke="#fff"
-        strokeWidth="5"
-        strokeLinecap="round"
-        strokeDasharray="34 200"
-        className={styles.spinnerArc}
-      />
-    </svg>
-  );
-}
 
 function CreateGuide({ repo }: { repo: string }) {
   const link = (path: string, text: string) => (
@@ -207,7 +176,8 @@ interface BulkBarProps {
   selected: ProjectIssue[];
   milestones: string[] | null;
   labels: string[] | null;
-  onApply: (draft: MetaDraft) => Promise<void>;
+  /** 変更をバックグラウンドで開始する（issue #364）。 */
+  onApply: (draft: MetaDraft) => void;
   onClear: () => void;
 }
 
@@ -224,14 +194,13 @@ export function BulkBar({
   const [add, setAdd] = useState<string[]>([]);
   const [rem, setRem] = useState<string[]>([]);
   const [open, setOpen] = useState<OpenKey>(null);
-  const [applying, setApplying] = useState(false);
 
   const optErr = milestones === null || labels === null;
   const n = selected.length;
   const nums = new Set(selected.map((i) => i.number));
   const draft: MetaDraft = { milestone: ms, addLabels: add, removeLabels: rem };
   const noChange = isMetaDraftEmpty(draft);
-  const applyOff = applying || optErr || !canApplyMeta(nums, draft);
+  const applyOff = optErr || !canApplyMeta(nums, draft);
   const have = (pred: (i: ProjectIssue) => boolean) =>
     `${selected.filter(pred).length}/${n}`;
 
@@ -253,7 +222,7 @@ export function BulkBar({
   }, []);
 
   const toggleOpen = (k: Exclude<OpenKey, null>) => {
-    if (optErr || applying) return;
+    if (optErr) return;
     setOpen(open === k ? null : k);
   };
   const toggleLabel = (list: "add" | "remove", label: string) => {
@@ -262,15 +231,10 @@ export function BulkBar({
     setRem(next.remove);
   };
 
-  const apply = async () => {
+  const apply = () => {
     if (applyOff) return;
     setOpen(null);
-    setApplying(true);
-    try {
-      await onApply(draft);
-    } finally {
-      setApplying(false);
-    }
+    onApply(draft);
   };
 
   const msSum =
@@ -333,12 +297,7 @@ export function BulkBar({
   );
 
   const clearBtn = (
-    <button
-      type="button"
-      className={styles.clearBtn}
-      disabled={applying}
-      onClick={onClear}
-    >
+    <button type="button" className={styles.clearBtn} onClick={onClear}>
       <Svg size={12} strokeWidth={2.4}>
         <path d="M18 6 6 18M6 6l12 12" />
       </Svg>
@@ -358,7 +317,6 @@ export function BulkBar({
       <div
         role="region"
         aria-label="選択したissueの一括操作"
-        aria-busy={applying}
         className={cx(styles.bar, open && styles.barOpen)}
       >
         <div className={styles.headRow}>
@@ -389,7 +347,7 @@ export function BulkBar({
               ms.mode !== "keep" && styles.triggerOn,
               open === "ms" && styles.triggerOpen,
             )}
-            disabled={optErr || applying}
+            disabled={optErr}
             aria-haspopup="true"
             aria-expanded={open === "ms"}
             title={trigTitle}
@@ -471,7 +429,7 @@ export function BulkBar({
               add.length > 0 && styles.triggerOn,
               open === "add" && styles.triggerOpen,
             )}
-            disabled={optErr || applying}
+            disabled={optErr}
             aria-haspopup="true"
             aria-expanded={open === "add"}
             title={trigTitle}
@@ -507,7 +465,7 @@ export function BulkBar({
               rem.length > 0 && styles.triggerOn,
               open === "rem" && styles.triggerOpen,
             )}
-            disabled={optErr || applying}
+            disabled={optErr}
             aria-haspopup="true"
             aria-expanded={open === "rem"}
             title={trigTitle}
@@ -541,7 +499,6 @@ export function BulkBar({
           type="button"
           className={styles.applyBtn}
           disabled={applyOff}
-          aria-busy={applying}
           title={
             optErr
               ? OPTIONS_UNAVAILABLE_REASON
@@ -549,18 +506,67 @@ export function BulkBar({
                 ? "変更内容を指定してください"
                 : `${n}件に適用`
           }
-          onClick={() => void apply()}
+          onClick={apply}
         >
-          {applying ? <ApplySpinner /> : <CheckIcon size={14} />}
-          {applying ? "適用中…" : "適用"}
+          <CheckIcon size={14} />
+          適用
         </button>
       </div>
     </>
   );
 }
 
+/** そのissueの変更を実行中・失敗中であることを示すチップ（issue #364）。 */
+function MetaJobChip({ status }: { status: Job["status"] }) {
+  if (status === "running") {
+    return (
+      <span className={cx(styles.jobChip, styles.jobChipRun)}>
+        <svg
+          width="11"
+          height="11"
+          viewBox="0 0 42 42"
+          aria-hidden="true"
+          className={styles.jobSpin}
+        >
+          <circle
+            cx="21"
+            cy="21"
+            r="17"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="6"
+            opacity=".26"
+          />
+          <circle
+            cx="21"
+            cy="21"
+            r="17"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="6"
+            strokeLinecap="round"
+            strokeDasharray="34 200"
+          />
+        </svg>
+        変更中…
+      </span>
+    );
+  }
+  return (
+    <span className={cx(styles.jobChip, styles.jobChipFail)}>
+      <Svg size={11} strokeWidth={2.6}>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 8v4M12 16h.01" />
+      </Svg>
+      変更に失敗
+    </span>
+  );
+}
+
 interface IssueMetaCellProps {
   repo: string;
+  /** このissueのメタ変更ジョブの状態。ある間は編集できない（issue #364）。 */
+  jobStatus?: Job["status"];
   issue: ProjectIssue;
   milestones: string[] | null;
   labels: string[] | null;
@@ -569,13 +575,14 @@ interface IssueMetaCellProps {
   open: boolean;
   onOpen: () => void;
   onClose: () => void;
-  /** 戻り値のPromiseが解決したら閉じる。 */
-  onApply: (draft: MetaDraft) => Promise<void>;
+  /** 変更をバックグラウンドで開始する（issue #364）。開始できたら呼び出し側が閉じる。 */
+  onApply: (draft: MetaDraft) => void;
 }
 
 /** 行・カードのマイルストーン/タグ表示。クリックで個別編集ポップオーバーを開く（issue #305）。 */
 export function IssueMetaCell({
   repo,
+  jobStatus,
   issue,
   milestones,
   labels,
@@ -588,19 +595,35 @@ export function IssueMetaCell({
 }: IssueMetaCellProps) {
   const optErr = milestones === null || labels === null;
   const noMeta = !issue.milestone && issueTags(issue).length === 0;
+  const locked = jobStatus !== undefined;
+  // disabledにするとツールチップが出ないため、ロック中はaria-disabledで押せないことを示す。
+  const title = locked
+    ? jobStatus === "running"
+      ? "マイルストーン・ラベルを変更中です"
+      : "ヘッダーの処理状況から再試行または破棄してください"
+    : optErr
+      ? OPTIONS_UNAVAILABLE_SHORT
+      : "マイルストーン・ラベルを編集";
   return (
     <div className={styles.metaCell}>
       <button
         type="button"
-        className={cx(styles.metaBtn, open && styles.metaBtnOpen)}
-        disabled={optErr}
+        className={cx(
+          styles.metaBtn,
+          open && styles.metaBtnOpen,
+          locked && styles.metaBtnLocked,
+        )}
+        disabled={optErr && !locked}
+        aria-disabled={locked || undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`#${issue.number} のマイルストーン・ラベルを編集`}
-        title={
-          optErr ? OPTIONS_UNAVAILABLE_SHORT : "マイルストーン・ラベルを編集"
-        }
-        onClick={() => (open ? onClose() : onOpen())}
+        title={title}
+        onClick={() => {
+          if (locked) return;
+          if (open) onClose();
+          else onOpen();
+        }}
       >
         <IssueMeta
           issue={issue}
@@ -615,6 +638,7 @@ export function IssueMetaCell({
             マイルストーン・ラベル
           </span>
         )}
+        {jobStatus && <MetaJobChip status={jobStatus} />}
       </button>
       {open && !optErr && (
         <MetaEditPopover
@@ -643,11 +667,10 @@ function MetaEditPopover({
   milestones: string[];
   labels: string[];
   onClose: () => void;
-  onApply: (draft: MetaDraft) => Promise<void>;
+  onApply: (draft: MetaDraft) => void;
 }) {
   const [ms, setMs] = useState<string | null>(issue.milestone ?? null);
   const [tags, setTags] = useState<string[]>(issueTags(issue));
-  const [applying, setApplying] = useState(false);
   // 現在の値は（クローズ済みマイルストーンや一覧に無いラベルでも）表示し、勝手に外さない。
   const msOptions =
     issue.milestone && !milestones.includes(issue.milestone)
@@ -660,14 +683,13 @@ function MetaEditPopover({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !applying) onClose();
+      if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [applying, onClose]);
+  }, [onClose]);
 
-  const apply = async () => {
-    if (applying) return;
+  const apply = () => {
     const draft: MetaDraft = {
       milestone:
         ms === (issue.milestone ?? null)
@@ -682,12 +704,7 @@ function MetaEditPopover({
       onClose();
       return;
     }
-    setApplying(true);
-    try {
-      await onApply(draft);
-    } finally {
-      setApplying(false);
-    }
+    onApply(draft);
   };
 
   const title = `#${issue.number} のマイルストーン・ラベル`;
@@ -696,7 +713,7 @@ function MetaEditPopover({
       <div
         className={cx(styles.catcher, styles.catcherEdit)}
         aria-hidden="true"
-        onClick={() => !applying && onClose()}
+        onClick={onClose}
       />
       <div role="dialog" aria-label={title} className={styles.editPop}>
         <div className={styles.popHead}>
@@ -746,7 +763,6 @@ function MetaEditPopover({
           <button
             type="button"
             className={cx(styles.popBtnDim, styles.editBtn)}
-            disabled={applying}
             onClick={onClose}
           >
             キャンセル
@@ -754,12 +770,10 @@ function MetaEditPopover({
           <button
             type="button"
             className={cx(styles.applyBtn, styles.editBtn)}
-            disabled={applying}
-            aria-busy={applying}
-            onClick={() => void apply()}
+            onClick={apply}
           >
-            {applying ? <ApplySpinner /> : <CheckIcon size={14} />}
-            {applying ? "適用中…" : "適用"}
+            <CheckIcon size={14} />
+            適用
           </button>
         </div>
       </div>

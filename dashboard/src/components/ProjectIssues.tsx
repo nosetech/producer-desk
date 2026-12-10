@@ -38,10 +38,8 @@ import {
   type MatchMode,
 } from "@/lib/issueList";
 import {
-  buildMetaInput,
   pruneSelection,
   selectAllState,
-  summarizeMetaResult,
   toggleSelectAll,
   toggleSelected,
   type MetaDraft,
@@ -77,7 +75,8 @@ import type {
   IssueStatusFilter,
   ProjectIssue,
 } from "@/lib/types";
-import { findIssueJob } from "@/lib/jobs";
+import { busyIssueNumbers, findIssueJob, type Job } from "@/lib/jobs";
+import { buildMetaJobSpec } from "@/lib/metaJob";
 import { sortInbox } from "@/lib/inbox";
 import { useApp } from "./AppContext";
 import { DispatchDiagnosisSlot } from "./DispatchDiagnosis";
@@ -170,6 +169,8 @@ function visibleCursorElement(num: number): HTMLElement | undefined {
   ].find((el) => el.offsetParent !== null);
 }
 
+const NO_FAILS: Readonly<Record<number, string>> = {};
+
 export default function ProjectIssues({ repo }: { repo: string }) {
   const {
     state,
@@ -184,8 +185,11 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     issueCacheEpoch,
     settings,
     jobs,
+    startJob,
     retryJob,
     dismissJob,
+    issueFails,
+    updateIssueFails,
     composerOpen,
   } = useApp();
   const router = useRouter();
@@ -227,12 +231,21 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   const [repoLabels, setRepoLabels] = useState<string[] | null>(
     initialCache.kind === "miss" ? null : initialCache.entry.repoLabels,
   );
-  // 行頭チェックボックスの選択、更新に失敗した行のエラー、個別編集ポップオーバーを開いている行
-  // （issue #305）。プロジェクト切替は`key={repo}`で初期化される。
+  // 行頭チェックボックスの選択、個別編集ポップオーバーを開いている行（issue #305）。
+  // プロジェクト切替は`key={repo}`で初期化される。更新に失敗した行のエラー（`failMap`）は
+  // 切替後も残すためAppShellが持つ（issue #364）。
   const [selected, setSelected] = useState<ReadonlySet<number>>(
     () => new Set(),
   );
-  const [failMap, setFailMap] = useState<Record<number, string>>({});
+  const failMap = issueFails[repo] ?? NO_FAILS;
+  const setFailMap = useCallback(
+    (
+      update: (
+        prev: Readonly<Record<number, string>>,
+      ) => Record<number, string>,
+    ) => updateIssueFails(repo, update),
+    [repo, updateIssueFails],
+  );
   const [editingNum, setEditingNum] = useState<number | null>(null);
   // キーボード操作用のカーソル行（issue番号、issue #322）。チェックボックスの選択とは別。
   // inbox（issue #288）とissue一覧の行を1本の並びとして持つ（issue #339）。
@@ -641,7 +654,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   const selectedIssues = loadedIssues.filter((i) => selectedNums.has(i.number));
   const clearSelection = () => {
     setSelected(new Set());
-    setFailMap({});
+    setFailMap(() => ({}));
   };
 
   // `j` / `k`の移動順: inbox項目（展開中のみ）→ issue一覧の行（issue #339）。
@@ -796,52 +809,35 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   }, composerOpen);
 
   /**
-   * マイルストーン・ラベルを変更する（issue #305）。部分失敗は`failed`に載るため、失敗した
-   * 行へエラー印を付ける。通信・検証・読み取り専用モード（403）のエラーはToastで通知する。
-   * 戻り値は全件成功したか。
+   * マイルストーン・ラベルの変更をバックグラウンドジョブとして投入する（issue #305 / #364）。
+   * 対象に実行中・失敗中の操作があるissueが含まれる場合は開始せず、通知してfalseを返す。
    */
-  const applyMeta = async (
-    nums: number[],
-    draft: MetaDraft,
-  ): Promise<{ ok: boolean; remaining: Set<number> }> => {
-    try {
-      const result = await patchIssuesMeta(
+  const applyMeta = (nums: number[], draft: MetaDraft): boolean => {
+    const accepted = startJob(
+      buildMetaJobSpec({
         repo,
-        buildMetaInput(new Set(nums), draft),
-      );
-      const outcome = summarizeMetaResult(result);
-      setFailMap((prev) => {
-        const next = { ...prev };
-        for (const n of nums) delete next[n];
-        for (const f of result.failed) next[f.number] = f.error;
-        return next;
-      });
-      if (nums.length === 1 && outcome.hasFailure) {
-        showToast(
-          `#${nums[0]} の更新に失敗しました: ${result.failed[0].error}`,
-          true,
-        );
-      } else {
-        showToast(outcome.message, false, outcome.hasFailure);
-      }
-      if (result.succeeded.length > 0) void fetchIssues("poll");
-      return { ok: !outcome.hasFailure, remaining: outcome.remaining };
-    } catch (e) {
+        numbers: nums,
+        draft,
+        patch: patchIssuesMeta,
+        updateFails: updateIssueFails,
+      }),
+    );
+    if (!accepted) {
+      const busy = busyIssueNumbers(jobs, repo, nums);
       showToast(
-        `マイルストーン・ラベルを変更できませんでした: ${e instanceof Error ? e.message : "不明なエラー"}`,
+        `${busy.map((n) => `#${n}`).join(", ")} に実行中または失敗した操作があるため、変更を開始できません。`,
+        false,
         true,
       );
-      return { ok: false, remaining: new Set(nums) };
     }
+    return accepted;
   };
-  const applyBulk = async (draft: MetaDraft) => {
-    const result = await applyMeta([...selectedNums], draft);
-    // 成功時は選択を解除し、失敗分だけ選択に残す（通信エラー時は選択を維持）。
-    setSelected(result.remaining);
+  // 開始できたら対象を選択から外し、すぐ次の操作に戻れるようにする。
+  const applyBulk = (draft: MetaDraft) => {
+    if (applyMeta([...selectedNums], draft)) setSelected(new Set());
   };
-  const applyOne = async (issueNumber: number, draft: MetaDraft) => {
-    const result = await applyMeta([issueNumber], draft);
-    if (result.ok) setEditingNum(null);
+  const applyOne = (issueNumber: number, draft: MetaDraft) => {
+    if (applyMeta([issueNumber], draft)) setEditingNum(null);
   };
   const activeLabel = options.find((o) => o.key === filter)?.label ?? "";
   const doneCount = counts?.["status:closed"] ?? 0;
@@ -975,15 +971,16 @@ export default function ProjectIssues({ repo }: { repo: string }) {
     allState === "all"
       ? "表示中のissueの選択をすべて解除"
       : `表示中のissue（${visibleNums.length}件）をすべて選択`;
-  const metaCell = (issue: ProjectIssue) => (
+  const metaCell = (issue: ProjectIssue, job: Job | undefined) => (
     <IssueMetaCell
+      jobStatus={job?.status}
       repo={repo}
       issue={issue}
       milestones={openMilestones}
       labels={repoLabels}
       selectedMilestones={selMilestones}
       selectedTags={selTags}
-      open={editingNum === issue.number}
+      open={editingNum === issue.number && !job}
       onOpen={() => setEditingNum(issue.number)}
       onClose={() => setEditingNum(null)}
       onApply={(draft) => applyOne(issue.number, draft)}
@@ -1569,6 +1566,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                   />
                 );
                 const job = findIssueJob(jobs, repo, issue.number);
+                const metaJob = job?.kind === "meta" ? job : undefined;
                 return (
                   <div key={issue.number} className={styles.item}>
                     <DispatchDiagnosisSlot
@@ -1603,7 +1601,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                               >
                                 {issue.title}
                               </a>
-                              {metaCell(issue)}
+                              {metaCell(issue, metaJob)}
                               {issue.is_orphaned && (
                                 <span className={styles.orphanNote}>
                                   <WarningIcon size={12} />
@@ -1669,7 +1667,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                             >
                               {issue.title}
                             </a>
-                            {metaCell(issue)}
+                            {metaCell(issue, metaJob)}
                             <div className={styles.cardMeta}>
                               <span className={styles.metaItem} title={absTime}>
                                 <svg
@@ -1715,7 +1713,8 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                               </div>
                             </div>
                           </div>
-                          {job && (
+                          {/* メタ変更はセルのチップとヘッダーの処理状況で示す。 */}
+                          {job && job.kind !== "meta" && (
                             <JobStatus
                               job={job}
                               onRetry={() => retryJob(job.key)}
