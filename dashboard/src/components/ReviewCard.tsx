@@ -283,8 +283,11 @@ export default function ReviewCard({
   const [pickedPr, setPickedPr] = useState<number | null>(null);
   const { jobs, startJob, retryJob, dismissJob } = useApp();
   // 実行中・失敗中の操作があるissueのみ操作を止める（別issue・別プロジェクトは妨げない）。
-  const job = findIssueJob(jobs, review.repo, review.number);
-  const busy = job !== undefined;
+  const issueJob = findIssueJob(jobs, review.repo, review.number);
+  const busy = issueJob !== undefined;
+  // マイルストーン・ラベルの変更は操作を止めるだけで、進捗・再試行はヘッダーの処理状況で
+  // 扱う（一括操作は複数のカードにまたがるため、issue #364）。
+  const job = issueJob?.kind === "meta" ? undefined : issueJob;
 
   const last = latestComment(review);
   // 「作業結果」「判断が必要な事項」のどちらかがあればそれを、どちらも無ければ

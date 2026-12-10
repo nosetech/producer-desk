@@ -28,6 +28,7 @@ import Sidebar from "./Sidebar";
 import BottomNav from "./BottomNav";
 import { useJobs } from "@/lib/useJobs";
 import { useGlobalShortcuts } from "@/lib/useGlobalShortcuts";
+import type { IssueFails } from "@/lib/metaJob";
 import ComposerBar, { type ComposerMode, type IssueRef } from "./ComposerBar";
 import Toast from "./Toast";
 import styles from "./AppShell.module.css";
@@ -153,6 +154,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     return refresh();
   }, [refresh]);
 
+  const [issueFails, setIssueFails] = useState<IssueFails>({});
+  const updateIssueFails = useCallback(
+    (
+      repo: string,
+      update: (
+        prev: Readonly<Record<number, string>>,
+      ) => Record<number, string>,
+    ) => {
+      setIssueFails((all) => ({ ...all, [repo]: update(all[repo] ?? {}) }));
+    },
+    [],
+  );
+
   const { jobs, startJob, retryJob, dismissJob } = useJobs({
     showToast,
     onSettled: refreshAfterAction,
@@ -244,6 +258,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         startJob,
         retryJob,
         dismissJob,
+        issueFails,
+        updateIssueFails,
         refresh,
         refreshProjects,
         refreshAfterAction,

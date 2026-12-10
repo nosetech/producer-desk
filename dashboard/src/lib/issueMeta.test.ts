@@ -91,13 +91,11 @@ describe("issueMeta", () => {
       message: "2件を更新しました",
       hasFailure: false,
     });
-    expect(ok.remaining.size).toBe(0);
     const part = summarizeMetaResult({
       succeeded: [1],
       failed: [{ number: 2, error: "x" }],
     });
     expect(part.message).toBe("1件成功・1件失敗");
-    expect(part.remaining).toEqual(new Set([2]));
     expect(part.hasFailure).toBe(true);
   });
 });

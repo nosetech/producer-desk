@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  busyIssueNumbers,
   canStartJob,
   failureMessage,
   findIssueJob,
   issueKey,
+  jobLabel,
   progressCount,
   removeJob,
   stageIndex,
@@ -78,5 +80,59 @@ describe("jobs", () => {
     expect(progressCount(j, stageIndex(j))).toBe("3 / 3");
     const e = job({ polledStage: "comment", status: "error" });
     expect(progressCount(e, stageIndex(e))).toBe("1 / 3");
+  });
+});
+
+describe("マイルストーン・ラベル変更のジョブ（issue #364）", () => {
+  const bulk = job({
+    key: "meta:o/a:1",
+    kind: "meta",
+    number: undefined,
+    numbers: [2, 3],
+  });
+
+  it("一括操作の対象issueには別の操作を開始できない（失敗中も含む）", () => {
+    expect(canStartJob([bulk], "o/a", 2)).toBe(false);
+    expect(canStartJob([{ ...bulk, status: "error" }], "o/a", 3)).toBe(false);
+    expect(canStartJob([bulk], "o/a", 4)).toBe(true);
+    expect(canStartJob([bulk], "o/b", 2)).toBe(true);
+  });
+
+  it("対象が1件でも重なる一括操作は開始できない", () => {
+    expect(canStartJob([bulk], "o/a", undefined, [3, 4])).toBe(false);
+    expect(canStartJob([job()], "o/a", undefined, [1, 5])).toBe(false);
+    expect(canStartJob([bulk], "o/a", undefined, [4, 5])).toBe(true);
+  });
+
+  it("重なっているissue番号を返す", () => {
+    expect(busyIssueNumbers([bulk, job()], "o/a", [1, 3, 9])).toEqual([1, 3]);
+  });
+
+  it("一括操作の対象issueからもジョブを引ける", () => {
+    expect(findIssueJob([bulk], "o/a", 3)).toBe(bulk);
+    expect(findIssueJob([bulk], "o/b", 3)).toBeUndefined();
+  });
+
+  it("一括操作の見出しは件数、失敗通知は操作名を含む", () => {
+    expect(jobLabel(bulk)).toBe("a（2件）");
+    expect(failureMessage(bulk)).toBe(
+      "a（2件） のマイルストーン・ラベルの変更に失敗しました。",
+    );
+  });
+});
+
+describe("一部失敗で残ったジョブ（issue #364）", () => {
+  it("失敗分のissueだけを占有する", () => {
+    const partial = job({
+      key: "meta:o/a:1",
+      kind: "meta",
+      status: "error",
+      number: undefined,
+      numbers: [2, 3],
+      failedNumbers: [3],
+    });
+    expect(canStartJob([partial], "o/a", 2)).toBe(true);
+    expect(canStartJob([partial], "o/a", 3)).toBe(false);
+    expect(findIssueJob([partial], "o/a", 2)).toBeUndefined();
   });
 });
