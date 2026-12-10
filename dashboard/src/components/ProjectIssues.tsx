@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { blurAfterPointerClick } from "@/lib/blurAfterPointerClick";
 import {
   fetchIssueDetail,
   fetchProjectIssuesPage,
@@ -1049,6 +1050,8 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                   href={`https://github.com/${r}/issues`}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={blurAfterPointerClick}
+                  onAuxClick={blurAfterPointerClick}
                   title="GitHubで開く"
                   aria-label={`${r} をGitHubで開く`}
                 >
@@ -1594,6 +1597,8 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                                 href={url}
                                 target="_blank"
                                 rel="noreferrer"
+                                onClick={blurAfterPointerClick}
+                                onAuxClick={blurAfterPointerClick}
                                 title={issue.title}
                               >
                                 {issue.title}
@@ -1659,6 +1664,8 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                               href={url}
                               target="_blank"
                               rel="noreferrer"
+                              onClick={blurAfterPointerClick}
+                              onAuxClick={blurAfterPointerClick}
                             >
                               {issue.title}
                             </a>

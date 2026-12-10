@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useReducer, useState } from "react";
+import { blurAfterPointerClick } from "@/lib/blurAfterPointerClick";
 import {
   deleteInbox,
   deleteIssuePlan,
@@ -801,6 +802,8 @@ export default function InboxSection({
                             href={`https://github.com/${repo}/issues/${it.number}`}
                             target="_blank"
                             rel="noreferrer"
+                            onClick={blurAfterPointerClick}
+                            onAuxClick={blurAfterPointerClick}
                             title={it.title}
                           >
                             {it.title}
