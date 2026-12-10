@@ -76,7 +76,11 @@ import type {
   ProjectIssue,
 } from "@/lib/types";
 import { busyIssueNumbers, findIssueJob, type Job } from "@/lib/jobs";
-import { buildMetaJobSpec } from "@/lib/metaJob";
+import {
+  buildMetaJobSpec,
+  failMarkText,
+  filterIssueFails,
+} from "@/lib/metaJob";
 import { sortInbox } from "@/lib/inbox";
 import { useApp } from "./AppContext";
 import { DispatchDiagnosisSlot } from "./DispatchDiagnosis";
@@ -652,9 +656,12 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   const visibleNums = rows.map((i) => i.number);
   const allState = selectAllState(visibleNums, selectedNums);
   const selectedIssues = loadedIssues.filter((i) => selectedNums.has(i.number));
+  // 失敗ジョブが残っているissueの失敗印は、選択解除では消さない（issue #364）。
+  const hasJob = (n: number) => findIssueJob(jobs, repo, n) !== undefined;
+  const clearableFails = Object.keys(failMap).some((n) => !hasJob(Number(n)));
   const clearSelection = () => {
     setSelected(new Set());
-    setFailMap(() => ({}));
+    setFailMap((prev) => filterIssueFails(prev, hasJob));
   };
 
   // `j` / `k`の移動順: inbox項目（展開中のみ）→ issue一覧の行（issue #339）。
@@ -686,6 +693,15 @@ export default function ProjectIssues({ repo }: { repo: string }) {
   const runMarkTodo = async (issueNumber: number) => {
     const label = `${shortRepoName(repo)} #${issueNumber}`;
     setMarkTodoTarget(null);
+    // 同じissueに実行中・失敗中の操作がある間は重ねて実行しない（失敗印も上書きしない）。
+    if (hasJob(issueNumber)) {
+      showToast(
+        `${label} に実行中または失敗した操作があるため、変更を開始できません。`,
+        false,
+        true,
+      );
+      return;
+    }
     setMarkTodoBusy((prev) => new Set(prev).add(issueNumber));
     setFailMap((prev) => {
       if (!(issueNumber in prev)) return prev;
@@ -800,7 +816,7 @@ export default function ProjectIssues({ repo }: { repo: string }) {
       case "clearSelection":
         // 個別編集ポップオーバー等が開いている間はフック側で無視され、そちらが閉じる。
         if (editingNum !== null) return false;
-        if (selectedNums.size === 0 && Object.keys(failMap).length === 0) {
+        if (selectedNums.size === 0 && !clearableFails) {
           return false;
         }
         clearSelection();
@@ -1510,7 +1526,12 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                 const absTime = `${formatAbsoluteTime(issue.updated_at)} に更新`;
                 const picked = selectedNums.has(issue.number);
                 const isCursor = cursorNum === issue.number;
-                const failMsg = failMap[issue.number];
+                const job = findIssueJob(jobs, repo, issue.number);
+                const metaJob = job?.kind === "meta" ? job : undefined;
+                const failReason = failMap[issue.number];
+                const failMsg =
+                  failReason &&
+                  failMarkText(failReason, metaJob?.status === "error");
                 const rowClass = [
                   styles.row,
                   done ? styles.rowDone : "",
@@ -1565,8 +1586,6 @@ export default function ProjectIssues({ repo }: { repo: string }) {
                     }
                   />
                 );
-                const job = findIssueJob(jobs, repo, issue.number);
-                const metaJob = job?.kind === "meta" ? job : undefined;
                 return (
                   <div key={issue.number} className={styles.item}>
                     <DispatchDiagnosisSlot

@@ -120,8 +120,11 @@ export default function DecisionCard({
   const [viewerOpen, setViewerOpen] = useState(false);
   const { jobs, startJob, retryJob, dismissJob } = useApp();
   // 実行中・失敗中の操作があるissueのみ操作を止める（別issue・別プロジェクトは妨げない）。
-  const job = findIssueJob(jobs, decision.repo, decision.number);
-  const busy = job !== undefined;
+  const issueJob = findIssueJob(jobs, decision.repo, decision.number);
+  const busy = issueJob !== undefined;
+  // マイルストーン・ラベルの変更は操作を止めるだけで、進捗・再試行はヘッダーの処理状況で
+  // 扱う（一括操作は複数のカードにまたがるため、issue #364）。
+  const job = issueJob?.kind === "meta" ? undefined : issueJob;
 
   const last = latestComment(decision);
   // 利用リミット待ち（issue #331）なら、判断事項・要約の代わりにその表示を主な情報にする。

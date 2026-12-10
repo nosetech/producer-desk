@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "./api";
 import { JobFailure } from "./jobs";
-import { buildMetaJobSpec, mergeIssueFails, type IssueFails } from "./metaJob";
+import {
+  buildMetaJobSpec,
+  failMarkText,
+  filterIssueFails,
+  mergeIssueFails,
+  type IssueFails,
+} from "./metaJob";
 import type { IssuesMetaInput, IssuesMetaResult } from "./types";
 
 const draft = {
@@ -60,6 +66,23 @@ describe("mergeIssueFails", () => {
   });
 });
 
+describe("failMarkText", () => {
+  it("再試行できる間だけ案内を付ける", () => {
+    expect(failMarkText("offline。", true)).toBe(
+      "offline。ヘッダーの処理状況から再試行してください。",
+    );
+    expect(failMarkText("offline。", false)).toBe("offline。");
+  });
+});
+
+describe("filterIssueFails", () => {
+  it("残す対象の印だけを返す", () => {
+    expect(filterIssueFails({ 1: "a", 2: "b" }, (n) => n === 2)).toEqual({
+      2: "b",
+    });
+  });
+});
+
 describe("buildMetaJobSpec", () => {
   it("1件ならissue単位、複数件なら対象一覧を持つジョブになる", () => {
     expect(setup([3], succeedAll).spec).toMatchObject({
@@ -95,9 +118,7 @@ describe("buildMetaJobSpec", () => {
         : { succeeded: input.issues, failed: [] },
     );
     const failure = await failureOf(spec.exec("p"));
-    expect(fails()).toEqual({
-      2: "boom。ヘッダーの処理状況から再試行してください。",
-    });
+    expect(fails()).toEqual({ 2: "boom" });
     expect(failure.failedNumbers).toEqual([2]);
     expect(failure.toast).toBe("app: 1件成功・1件失敗");
     expect(failure.changed).toBe(true);
@@ -131,11 +152,9 @@ describe("buildMetaJobSpec", () => {
     );
     const failure = await failureOf(spec.exec("p"));
     expect(failure.failedNumbers).toEqual([1, 2]);
-    expect(fails()).toEqual({
-      1: "offline。ヘッダーの処理状況から再試行してください。",
-      2: "offline。ヘッダーの処理状況から再試行してください。",
-      7: "other",
-    });
+    expect(fails()).toEqual({ 1: "offline。", 2: "offline。", 7: "other" });
+    // 一部が反映された可能性があるため、一覧を取り直す。
+    expect(failure.changed).toBe(true);
   });
 
   it("403は読み取り専用モードとして知らせる", async () => {
@@ -143,6 +162,7 @@ describe("buildMetaJobSpec", () => {
       throw new HttpError("forbidden", 403);
     });
     const failure = await failureOf(spec.exec("p"));
+    expect(failure.changed).toBe(false);
     expect(failure.message).toBe(
       "読み取り専用モードのため変更できませんでした",
     );

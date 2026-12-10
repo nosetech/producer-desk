@@ -26,8 +26,24 @@ export function mergeIssueFails(
 
 const READ_ONLY_REASON = "読み取り専用モードのため変更できませんでした";
 
-function failMark(reason: string): string {
-  return `${reason.replace(/。$/, "")}。ヘッダーの処理状況から再試行してください。`;
+/**
+ * 行の失敗印の文言。再試行の案内は、ヘッダーの処理状況にジョブが残っている間だけ付ける
+ * （破棄した後は再試行できないため）。
+ */
+export function failMarkText(reason: string, retryable: boolean): string {
+  return retryable
+    ? `${reason.replace(/。$/, "")}。ヘッダーの処理状況から再試行してください。`
+    : reason;
+}
+
+/** `keep`がtrueのissueの失敗印だけを残す。 */
+export function filterIssueFails(
+  prev: Readonly<Record<number, string>>,
+  keep: (issueNumber: number) => boolean,
+): Record<number, string> {
+  return Object.fromEntries(
+    Object.entries(prev).filter(([n]) => keep(Number(n))),
+  );
 }
 
 interface MetaJobParams {
@@ -60,15 +76,12 @@ function metaSpec(params: MetaJobParams, bulk: boolean): JobSpec {
   const fail = (
     failed: IssuesMetaResult["failed"],
     reason: string,
-    readOnly: boolean,
+    {
+      readOnly = false,
+      unknownOutcome = false,
+    }: { readOnly?: boolean; unknownOutcome?: boolean } = {},
   ) => {
-    updateFails(repo, (prev) =>
-      mergeIssueFails(
-        prev,
-        targets,
-        failed.map((f) => ({ number: f.number, error: failMark(f.error) })),
-      ),
-    );
+    updateFails(repo, (prev) => mergeIssueFails(prev, targets, failed));
     const succeeded = targets.length - failed.length;
     const what = bulk ? `${failed.length}件の` : `#${targets[0]} `;
     const failedNumbers = failed.map((f) => f.number);
@@ -78,7 +91,7 @@ function metaSpec(params: MetaJobParams, bulk: boolean): JobSpec {
         succeeded > 0
           ? `${repoName}: ${succeeded}件成功・${failed.length}件失敗`
           : `${repoName}: ${readOnly ? "読み取り専用モードのため、" : ""}${what}マイルストーン・ラベルを変更できませんでした`,
-      changed: succeeded > 0,
+      changed: succeeded > 0 || unknownOutcome,
       retry: metaSpec({ ...params, numbers: failedNumbers }, bulk),
     });
   };
@@ -103,14 +116,15 @@ function metaSpec(params: MetaJobParams, bulk: boolean): JobSpec {
           : e instanceof Error
             ? e.message
             : "不明なエラー";
+        // 403以外（タイムアウト等）はGitHub側に一部反映された可能性があるため再取得する。
         throw fail(
           targets.map((number) => ({ number, error: reason })),
           reason,
-          readOnly,
+          { readOnly, unknownOutcome: !readOnly },
         );
       }
       if (result.failed.length > 0) {
-        throw fail(result.failed, result.failed[0].error, false);
+        throw fail(result.failed, result.failed[0].error);
       }
       return result;
     },
