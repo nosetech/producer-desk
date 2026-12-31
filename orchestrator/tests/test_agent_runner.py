@@ -1571,6 +1571,95 @@ def test_run_agent_runner_records_limit_reached_with_parsed_reset_text(tmp_path:
     ]
 
 
+def _model_stats(output_tokens: int, cost: float) -> dict:
+    return {
+        "inputTokens": 1,
+        "outputTokens": output_tokens,
+        "cacheCreationInputTokens": 2,
+        "cacheReadInputTokens": 3,
+        "costUSD": cost,
+    }
+
+
+def _record_resumed_usage(tmp_path: Path, payloads: list[dict]) -> list[UsageRecord]:
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    labels = FakeLabels({STATUS_TODO})
+    record_usage_fn = FakeRecordUsage()
+
+    run_agent_runner(
+        Project(repo="nosetech/project-a", worktree_path=str(worktree)),
+        1,
+        "続けて",
+        popen=FakePopenFactory(lines=[result_line(p) for p in payloads]),
+        post_comment=FakeComments().post_comment,
+        get_labels=labels.get_labels,
+        add_label=labels.add_label,
+        remove_label=labels.remove_label,
+        logs_dir=tmp_path / "logs",
+        get_session_state_fn=FakeGetSessionState({("nosetech/project-a", 1): "existing-id"}),
+        persist_session_state_fn=FakePersistSessionState(),
+        record_usage_fn=record_usage_fn,
+        now=FIXED_NOW,
+    )
+
+    [records] = record_usage_fn.calls
+    return records
+
+
+def test_run_agent_runner_records_only_this_run_usage_on_resume(tmp_path: Path) -> None:
+    """issue #375: 累計の`modelUsage`ではなく、全`result`の増分の合計を記録する。"""
+    records = _record_resumed_usage(
+        tmp_path,
+        [
+            {
+                "modelUsage": {"claude-sonnet-5": _model_stats(107, 1.07)},
+                "model_usage_since_last_result": {"claude-sonnet-5": _model_stats(7, 0.07)},
+            },
+            {
+                "modelUsage": {"claude-sonnet-5": _model_stats(110, 1.10)},
+                "model_usage_since_last_result": {
+                    "claude-sonnet-5": _model_stats(3, 0.03),
+                    "claude-haiku-5": _model_stats(5, 0.01),
+                },
+            },
+        ],
+    )
+
+    by_model = {r.model: r for r in records}
+    assert by_model.keys() == {"claude-sonnet-5", "claude-haiku-5"}
+    sonnet = by_model["claude-sonnet-5"]
+    assert (sonnet.input_tokens, sonnet.output_tokens) == (2, 10)
+    assert (sonnet.cache_creation_input_tokens, sonnet.cache_read_input_tokens) == (4, 6)
+    assert sonnet.total_cost_usd == pytest.approx(0.10)
+    assert by_model["claude-haiku-5"].output_tokens == 5
+
+
+def test_run_agent_runner_records_limit_without_cumulative_usage_when_no_calls(
+    tmp_path: Path,
+) -> None:
+    """issue #375: 今回の実行分が空でも累計は使わず、リミット到達の事実は記録する。"""
+    records = _record_resumed_usage(
+        tmp_path,
+        [
+            {
+                "is_error": True,
+                "api_error_status": 429,
+                "result": "You've hit your session limit · resets 1pm (Asia/Tokyo)",
+                "total_cost_usd": 1.0,
+                "usage": {"input_tokens": 9, "output_tokens": 9},
+                "modelUsage": {"claude-sonnet-5": _model_stats(100, 1.0)},
+                "model_usage_since_last_result": {},
+            }
+        ],
+    )
+
+    [record] = records
+    assert (record.model, record.input_tokens, record.output_tokens) == ("unknown", 0, 0)
+    assert record.total_cost_usd is None
+    assert record.api_error_status == 429
+
+
 def test_run_agent_runner_does_not_record_usage_when_stdout_is_not_json(tmp_path: Path) -> None:
     worktree = tmp_path / "worktree"
     worktree.mkdir()
