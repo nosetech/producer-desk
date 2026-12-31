@@ -177,27 +177,32 @@ def test_daily_model_usage_excludes_records_outside_window(tmp_path: Path) -> No
     assert result == []
 
 
-def test_daily_model_usage_excludes_error_records(tmp_path: Path) -> None:
+def test_daily_model_usage_excludes_only_error_records_without_consumption(
+    tmp_path: Path,
+) -> None:
+    """issue #375: エラー終了でも消費があれば数え、消費の無いエラー行は除く。"""
     db_path = tmp_path / "usage.db"
     record_usage(
         [
             UsageRecord(
                 repo="nosetech/project-a",
                 issue_number=1,
-                model="claude-sonnet-5",
-                input_tokens=10,
-                output_tokens=10,
+                model=model,
+                input_tokens=tokens,
+                output_tokens=tokens,
                 is_error=True,
                 api_error_status=429,
-            ),
+                error_message="rate limited",
+            )
+            for model, tokens in (("claude-sonnet-5", 10), ("unknown", 0))
         ],
         db_path=db_path,
         now=FIXED_NOW,
     )
 
-    result = daily_model_usage(db_path=db_path, today=FIXED_NOW().date())
+    daily = daily_model_usage(db_path=db_path, today=date(2026, 7, 21))
 
-    assert result == []
+    assert [(d.model, d.input_tokens) for d in daily] == [("claude-sonnet-5", 10)]
 
 
 def test_current_limit_status_returns_none_when_no_records(tmp_path: Path) -> None:

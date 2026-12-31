@@ -334,8 +334,9 @@ def daily_model_usage(
 ) -> list[DailyModelUsage]:
     """過去`days`日分（当日含む）の日次・モデル別利用量集計を返す。
 
-    リミット到達等のエラー実行（トークン消費が実質無い、または不正確な）は
-    集計対象から除外する。
+    エラー実行は、消費が記録されていない行だけを集計対象から除外する。記録値は
+    その実行の分だけのため、エラー終了した実行の消費はここで数えないと以降の
+    どの記録にも現れない（issue #375）。
     """
     today = today or datetime.now(_JST).date()
     since = (today - timedelta(days=days - 1)).isoformat()
@@ -344,7 +345,10 @@ def daily_model_usage(
             "SELECT substr(datetime(recorded_at, '+9 hours'), 1, 10) AS day, model, "
             "SUM(input_tokens), SUM(output_tokens), SUM(COALESCE(total_cost_usd, 0)) "
             "FROM usage_records "
-            "WHERE substr(datetime(recorded_at, '+9 hours'), 1, 10) >= ? AND is_error = 0 "
+            "WHERE substr(datetime(recorded_at, '+9 hours'), 1, 10) >= ? "
+            "AND (is_error = 0 OR input_tokens > 0 OR output_tokens > 0 "
+            "OR cache_creation_input_tokens > 0 OR cache_read_input_tokens > 0 "
+            "OR total_cost_usd > 0) "
             "GROUP BY day, model "
             "ORDER BY day ASC, model ASC",
             (since,),

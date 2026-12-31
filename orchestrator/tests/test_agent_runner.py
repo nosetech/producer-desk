@@ -1635,6 +1635,18 @@ def test_run_agent_runner_records_only_this_run_usage_on_resume(tmp_path: Path) 
     assert by_model["claude-haiku-5"].output_tokens == 5
 
 
+def test_run_agent_runner_warns_when_delta_field_is_missing_on_resume(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """issue #375: フィールドが無ければ`modelUsage`を記録し、警告ログを出す。"""
+    records = _record_resumed_usage(
+        tmp_path, [{"modelUsage": {"claude-sonnet-5": _model_stats(107, 1.07)}}]
+    )
+
+    assert records[0].output_tokens == 107
+    assert "model_usage_since_last_result" in caplog.text
+
+
 def test_run_agent_runner_records_limit_without_cumulative_usage_when_no_calls(
     tmp_path: Path,
 ) -> None:
