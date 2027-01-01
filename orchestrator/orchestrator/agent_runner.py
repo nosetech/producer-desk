@@ -673,13 +673,13 @@ def _stream_process_output(process: subprocess.Popen, log_path: Path) -> str:
     return "".join(lines)
 
 
-def _parse_result_payload(stdout: str) -> dict | None:
-    """NDJSON（`stream-json`）出力から、最後の`"type":"result"`イベントを取り出す。
+def _parse_result_payloads(stdout: str) -> list[dict]:
+    """NDJSON（`stream-json`）出力から、`"type":"result"`イベントを出力順に全て取り出す。
 
     stderrが同一ストリームに合流しJSONとして解釈できない行が混ざり得るため、
     各行を個別にパースし解釈できない行はスキップする。
     """
-    payload: dict | None = None
+    payloads: list[dict] = []
     for line in stdout.splitlines():
         line = line.strip()
         if not line:
@@ -689,8 +689,43 @@ def _parse_result_payload(stdout: str) -> dict | None:
         except json.JSONDecodeError:
             continue
         if isinstance(data, dict) and data.get("type") == "result":
-            payload = data
-    return payload
+            payloads.append(data)
+    return payloads
+
+
+_MODEL_USAGE_KEYS = (
+    "inputTokens",
+    "outputTokens",
+    "cacheCreationInputTokens",
+    "cacheReadInputTokens",
+    "costUSD",
+)
+
+
+# issue #375: `--resume`した実行の`modelUsage`/`total_cost_usd`は以前の実行分を含む
+# セッションの累計（Claude Code 2.1.277以降）のため、そのまま記録すると二重計上になる。
+# `model_usage_since_last_result`は「そのプロセスが直前の`result`以降（最初の`result`
+# は起動以降）に数えた分」で復元された累計を含まないため、1回の実行の全`result`分を
+# 合計すればその実行だけの利用量になる。
+def _sum_model_usage_since_last_result(payloads: list[dict]) -> dict[str, dict] | None:
+    """モデル別の今回の実行分を返す。どの`result`にもフィールドが無ければ`None`。"""
+    deltas = [
+        delta
+        for payload in payloads
+        if isinstance(delta := payload.get("model_usage_since_last_result"), dict)
+    ]
+    if not deltas:
+        return None
+
+    totals: dict[str, dict] = {}
+    for delta in deltas:
+        for model_name, stats in delta.items():
+            if not isinstance(stats, dict):
+                continue
+            total = totals.setdefault(model_name, dict.fromkeys(_MODEL_USAGE_KEYS, 0))
+            for key in _MODEL_USAGE_KEYS:
+                total[key] += stats.get(key, 0) or 0
+    return totals
 
 
 def _extract_summary(payload: dict | None) -> str | None:
@@ -740,8 +775,13 @@ def _classify_run_error(payload: dict | None) -> _RunErrorInfo:
 # 永続化する（正確な利用率%はこの経路では取得できないため、日単位の使用量記録に
 # 転換する方針。docs/basic-design.md 2-2参照）。
 def _extract_usage_records(
-    payload: dict | None, *, repo: str, issue_number: int
+    payload: dict | None,
+    *,
+    repo: str,
+    issue_number: int,
+    run_model_usage: dict[str, dict] | None = None,
 ) -> list[UsageRecord]:
+    """`run_model_usage`（今回の実行分）があれば、累計の`modelUsage`より優先する。"""
     if payload is None:
         return []
 
@@ -756,7 +796,7 @@ def _extract_usage_records(
         "limit_reset_text": error_info.limit_reset_text,
     }
 
-    model_usage = payload.get("modelUsage")
+    model_usage = payload.get("modelUsage") if run_model_usage is None else run_model_usage
     if isinstance(model_usage, dict) and model_usage:
         return [
             UsageRecord(
@@ -774,7 +814,8 @@ def _extract_usage_records(
             if isinstance(stats, dict)
         ]
 
-    usage = payload.get("usage")
+    # 今回の実行分が空の場合に`usage`/`total_cost_usd`（累計）へ落とさない。
+    usage = payload.get("usage") if run_model_usage is None else None
     if isinstance(usage, dict):
         model = payload.get("model")
         return [
@@ -1226,8 +1267,19 @@ def run_agent_runner(
     returncode = process.wait()
 
     success = returncode == 0
-    payload = _parse_result_payload(stdout_text)
-    usage_records = _extract_usage_records(payload, repo=project.repo, issue_number=issue_number)
+    payloads = _parse_result_payloads(stdout_text)
+    payload = payloads[-1] if payloads else None
+    run_model_usage = _sum_model_usage_since_last_result(payloads)
+    if resume and payload is not None and run_model_usage is None:
+        logger.warning(
+            "%s#%d: resultにmodel_usage_since_last_resultが無いため、利用量をセッション"
+            "累計のmodelUsageで記録します（過大になる可能性があります）。",
+            project.repo,
+            issue_number,
+        )
+    usage_records = _extract_usage_records(
+        payload, repo=project.repo, issue_number=issue_number, run_model_usage=run_model_usage
+    )
     if usage_records:
         record_usage_fn(usage_records, now=now)
 
