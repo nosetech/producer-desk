@@ -120,6 +120,46 @@ def test_generate_plan_unparsable_output(tmp_path) -> None:
         )
 
 
+def _generate_from_payload(tmp_path, payload: dict) -> IssuePlan:
+    return generate_plan(
+        _project(tmp_path),
+        "x",
+        run_command=lambda c, **k: _result(json.dumps(payload)),
+        prepare_worktree_fn=lambda _p: None,
+    )
+
+
+def _plan_text(title: str) -> str:
+    return f'```json\n{{"title": "{title}", "body": "B"}}\n```'
+
+
+def test_generate_plan_reads_newest_plan_from_earlier_results(tmp_path) -> None:
+    payload = {
+        "result": "調査が終わったので追記します",
+        "earlier_results": [_plan_text("古い"), _plan_text("新しい"), "追記"],
+    }
+
+    assert _generate_from_payload(tmp_path, payload) == IssuePlan("新しい", "B")
+
+
+def test_generate_plan_prefers_result_over_earlier_results(tmp_path) -> None:
+    payload = {"result": _plan_text("最後"), "earlier_results": [_plan_text("以前")]}
+
+    assert _generate_from_payload(tmp_path, payload) == IssuePlan("最後", "B")
+
+
+@pytest.mark.parametrize("earlier", [None, [], ["追記"], "文字列", [1, None]])
+def test_generate_plan_without_plan_in_earlier_results(tmp_path, earlier) -> None:
+    payload: dict = {"result": "計画なし"}
+    if earlier is not None:
+        payload["earlier_results"] = earlier
+
+    with pytest.raises(PlanError) as e:
+        _generate_from_payload(tmp_path, payload)
+
+    assert e.value.code == "parse"
+
+
 def test_generate_plan_missing_worktree(tmp_path) -> None:
     project = Project(repo="o/r", worktree_path=str(tmp_path / "none"))
 

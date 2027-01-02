@@ -227,6 +227,37 @@ def _extract_result_text(stdout: str) -> str:
     return stdout
 
 
+def _extract_earlier_results(stdout: str) -> list[str]:
+    """`earlier_results`（最後より前のターンの回答、古い順）を取り出す（無ければ空）。
+
+    バックグラウンド作業が別のターンを起こすと`result`には最後のターンの回答しか入らない。
+    キーは該当が無い場合とClaude Code 2.1.353未満では出力されない（issue #376）。
+    """
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(payload, dict) or not isinstance(payload.get("earlier_results"), list):
+        return []
+    return [text for text in payload["earlier_results"] if isinstance(text, str)]
+
+
+def _parse_plan_stdout(stdout: str) -> IssuePlan:
+    """`result`から計画を取り出し、無ければ`earlier_results`を新しい順に1件ずつ解析する。
+
+    全部を連結するとJSONの切り出しが崩れるため、1件ずつ解析する。
+    """
+    try:
+        return parse_plan_output(_extract_result_text(stdout))
+    except PlanError:
+        for text in reversed(_extract_earlier_results(stdout)):
+            try:
+                return parse_plan_output(text)
+            except PlanError:
+                continue
+        raise
+
+
 def generate_plan(
     project: Project,
     request: str,
@@ -280,7 +311,7 @@ def generate_plan(
                 "limit",
             )
         raise PlanError(f"計画の生成に失敗しました（終了コード {result.returncode}）")
-    return parse_plan_output(_extract_result_text(output))
+    return _parse_plan_stdout(output)
 
 
 class PlanRunner:
